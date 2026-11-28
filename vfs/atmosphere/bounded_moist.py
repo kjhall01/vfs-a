@@ -52,10 +52,41 @@ class BoundedGibbs:
     Semidiscrete work closure does not imply exact finite-step energy.
     """
 
-    def __init__(self, base, vapor_floor=1e-14, dry_floor=1e-14):
+    def __init__(self, base, vapor_floor=1e-14, dry_floor=1e-14, *, vertical_momentum="centered"):
+        if vertical_momentum not in ("centered", "upwind"):
+            raise ValueError("vertical_momentum must be centered or upwind")
+        self.vertical_momentum = vertical_momentum
         self.base = base
         self.vapor_floor, self.dry_floor = vapor_floor, dry_floor
         # Heat allocation closes the work from the actual limited Gibbs flux.
+
+    def _upwind_momentum(self, s, mu, velocity_metric, entropy_gradient):
+        """Donor minus centered vertical flux of horizontal momentum on native edges.
+
+        mu is the downward interface pressure flux (Pa/s). Multiplying by
+        the native edge area / g gives the signed mass flow (kg/s).
+        Each force pair removes power |F| (u_above - u_below)^2 / 2 (W).
+        Return that power to the same CP interface through dH/d(entropy content).
+        """
+        mesh, u = s.mesh, s.u_e
+        edge_area = (mesh.dc_edge * mesh.dv_edge)[:, None]
+        carrier = edge_area * mesh.cell_to_edge(mu[:, 1:-1]) / self.base.kernel.gravity
+        jump = u[:, :-1] - u[:, 1:]
+        force = 0.5 * carrier.abs() * jump
+        # Downward momentum flux at interior interfaces, zero at lid and ground.
+        boundary = torch.zeros_like(u[:, :1])
+        flux = torch.cat((boundary, force, boundary), dim=1)
+        acceleration = -flux.diff() / velocity_metric
+
+        heat = force * jump
+        c0, c1 = mesh.cellsOnEdge.T
+        half = 0.5 * heat
+        cell_heat = heat.new_zeros(mesh.nCells, heat.shape[1])
+        cell_heat = cell_heat.index_add(0, c0, half).index_add(0, c1, half)
+        entropy_interior = cell_heat / entropy_gradient[:, 1:-1]
+        surface = torch.zeros_like(entropy_gradient[:, :1])
+        entropy_source = torch.cat((surface, entropy_interior, surface), dim=1)
+        return acceleration, entropy_source, heat
 
     def evaluate(self, s, dt, *, include_carrier_graph=False):
         """Return the dt-budgeted RHS and ledger/limiter diagnostics.
@@ -166,6 +197,11 @@ class BoundedGibbs:
             divergence(i, j, F * face_entropy, mass.numel()).reshape_as(specific_entropy) / area
             + entropy_source.reshape_as(specific_entropy)
         )
+        if self.vertical_momentum == "upwind":
+            du, ds, heat_W = self._upwind_momentum(s, transport["mu"], velocity_metric, entropy_gradient)
+            wind_rhs = wind_rhs + du
+            entropy_rhs = entropy_rhs + ds
+            info["vertical_momentum_heat_W"] = heat_W
         if endpoint:
             # The bounded species amounts are the authoritative Euler update.
             water = info["amounts"][:, 1:].reshape_as(s.water_content) / area[..., None]

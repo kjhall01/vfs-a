@@ -149,6 +149,7 @@ class CampaignConfig:
     atmosphere_dynamics_integrator: str = "ssprk3"
     ice_ocean_drag: str = "midpoint"
     average_hours: float = 6
+    atmosphere_vertical_momentum: str = "centered"
 
     def validate(self):
         validate_precision(self.device, self.dtype)
@@ -227,6 +228,8 @@ class CampaignConfig:
             raise ValueError("ice_ocean_drag must be midpoint or native_edge")
         if self.gm_energy_scheme not in GMRedi.energy_schemes:
             raise ValueError("unknown gm_energy_scheme")
+        if self.atmosphere_vertical_momentum not in ("centered", "upwind"):
+            raise ValueError("atmosphere_vertical_momentum must be centered or upwind")
         if self.atmosphere_dynamics_integrator not in ("ssprk3", "ssprk43"):
             raise ValueError("atmosphere_dynamics_integrator must be ssprk3 or ssprk43")
         if self.ocean_dynamics_integrator not in ("ssprk3", "ssprk43"):
@@ -516,6 +519,7 @@ def build(
         cells=config.cells,
         levels=config.atmosphere_levels,
         top_pressure_pa=config.atmosphere_top_pa,
+        vertical_momentum=config.atmosphere_vertical_momentum,
         aquaplanet=True,
         radiation_data=radiation_data,
         radiation_step=config.radiation_dt,
@@ -1170,6 +1174,8 @@ def main(argv=None):
     resume = parser.add_mutually_exclusive_group()
     resume.add_argument("--resume", type=Path, help="resume this checkpoint into a new output directory")
     resume.add_argument("--restart", action="store_true", help="continue the latest checkpoint in the existing run directory")
+    parser.add_argument("--atmosphere-vertical-momentum", choices=("centered", "upwind"),
+                        help="Vertical flux of horizontal wind at all atmospheric interfaces (overrides config)")
     parser.add_argument("--average-hours", type=float, help="surface time-mean interval in hours (default 6, 0 disables means)")
     parser.add_argument(
         "--resume-compatible-manifest", type=Path,
@@ -1233,8 +1239,9 @@ def main(argv=None):
         parser.error("--resume-compatible-manifest requires --resume")
     if args.preflight and args.energy_trace:
         parser.error("--energy-trace does not support --preflight")
-    overrides = {name: getattr(args, name) for name in ("device", "dtype", "threads", "compile", "overlap_dynamics", "average_hours")
-                 if getattr(args, name) is not None}
+    override_keys = ("device", "dtype", "threads", "compile", "overlap_dynamics", "average_hours",
+                     "atmosphere_vertical_momentum")
+    overrides = {name: getattr(args, name) for name in override_keys if getattr(args, name) is not None}
     if args.config:
         settings = yaml.safe_load(args.config.read_text())
     elif args.restart:
@@ -1349,8 +1356,8 @@ def main(argv=None):
             config.ale_dt or config.physics_dt,
         )
         logger.info(
-            "Atmosphere dynamics integrator=%s (dt=%d s), ocean–ice integrator=%s (dt=%d s)",
-            config.atmosphere_dynamics_integrator, config.atmosphere_dt,
+            "Atmosphere dynamics integrator=%s (dt=%d s), vertical momentum=%s, ocean–ice integrator=%s (dt=%d s)",
+            config.atmosphere_dynamics_integrator, config.atmosphere_dt, config.atmosphere_vertical_momentum,
             config.ocean_dynamics_integrator, config.ocean_dt,
         )
         logger.info(
@@ -1404,7 +1411,7 @@ def main(argv=None):
                 requested_method = config.atmosphere_dynamics_integrator
                 switch_to_four_stages = saved_method == "ssprk3" and requested_method == "ssprk43"
                 expected_config = {"matched_shelf_momentum": False, "ice_ocean_drag": "midpoint", "average_hours": 6,
-                                   **saved_config, "days": config.days,
+                                   "atmosphere_vertical_momentum": "centered", **saved_config, "days": config.days,
                                    "atmosphere_dynamics_integrator": requested_method}
                 if (expected_config != asdict(config) or
                         (saved_method != requested_method and not switch_to_four_stages)):

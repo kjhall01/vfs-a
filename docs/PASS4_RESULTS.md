@@ -1,5 +1,25 @@
 # Pass 4 — physical-field workflow
 
+## Full-column atmospheric upwinding
+
+The coupled campaign exposes `atmosphere_vertical_momentum: upwind` through
+both bounded moist atmospheric integrators. The centered default retains the
+existing stage expressions. A CPU float64 test differentiates the full moist
+Hamiltonian including the fixed-pressure lid reservoir. The change in kinetic
+work and the change in entropy work match the negative and positive interface
+heat respectively. Face tests check donor selection in both directions,
+zero flow, shear-free wind and momentum conservation across the column.
+
+A four-hour atmosphere-dynamics replay started at model day 100 from the
+4096-cell Earth checkpoint with 32 atmospheric layers, the original mesh and
+native edge ordering, gravity 9.8 m/s² and SSPRK(4,3) at 600 s. The highest
+sampled native wind was 262.77 m/s with full upwind and 466.47 m/s with
+centered transport. At hour four, the upwind maximum was 198.54 m/s and
+the level-30 wind magnitude at Greenland edge 9518 was 72.04 m/s. The
+production implementation reproduced the experimental full-upwind endpoint
+wind array exactly on CPU. Radiation, column physics and ocean coupling were
+omitted from this restart comparison. Multi-year stability remains untested.
+
 ## In-place development restart and surface means
 
 A 4,096-cell, 40-layer CPU float64 Earth run resumed an earlier-revision

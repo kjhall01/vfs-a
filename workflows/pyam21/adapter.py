@@ -207,6 +207,9 @@ class AM2Adapter:
             energy_mode=energy_mode,
             schema=4,
         )
+        # Existing standalone centered checkpoints use the original fingerprint.
+        if model.transport.vertical_momentum != "centered":
+            config["vertical_momentum"] = model.transport.vertical_momentum
         digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode())
         for field in (
             model.mesh.cell_xyz,
