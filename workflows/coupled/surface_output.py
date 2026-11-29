@@ -3,6 +3,8 @@ import numpy as np
 import torch
 import xarray as xr
 
+from vfs.geometry.remap import _local_east_north_from_xyz
+
 from .grid_io import write_netcdf
 from .state_io import array, attach_mesh_attributes
 
@@ -22,9 +24,29 @@ def sea_surface_temperature(sea):
     return ocean.temp_h[:, 0] / h.clamp_min(torch.finfo(h.dtype).tiny)
 
 
-def snapshot_fields(ds, sea, last, clock):
+CURRENT_ATTRS = {
+    name: {"long_name": f"{direction.capitalize()} current in the top ocean layer",
+           "standard_name": f"{direction}_sea_water_velocity", "units": "m s-1"}
+    for name, direction in (("uos", "eastward"), ("vos", "northward"))
+}
+
+
+def surface_currents(sea, domain):
+    ocean = sea.coupled.ocean.ocean
+    mesh = ocean.mesh
+    normal = ocean.u_e[:, :1]
+    if domain is not None:
+        normal = torch.where(domain.wet_edge[:, None], normal, 0.)
+    vector = mesh.cell_wind_vector(normal)[:, 0]
+    east, north = _local_east_north_from_xyz(mesh.cell_xyz)
+    return {"uos": (vector * east).sum(-1), "vos": (vector * north).sum(-1)}
+
+
+def snapshot_fields(ds, sea, last, clock, domain=None):
     sst = array(sea_surface_temperature(sea))
-    ds["sst"] = (("time", "cell"), np.where(ds.land_mask.values, np.nan, sst)[None], SST_ATTRS)
+    fields = {"sst": sst, **{k: array(v) for k, v in surface_currents(sea, domain).items()}}
+    for name, attrs in {"sst": SST_ATTRS, **CURRENT_ATTRS}.items():
+        ds[name] = (("time", "cell"), np.where(ds.land_mask.values, np.nan, fields[name])[None], attrs)
     for name, attrs in FLUX_ATTRS.items():
         rate = array(last[name]) / last["dt"] if last is not None else np.full_like(sst, np.nan)
         ds[name] = (("time", "cell"), rate[None], {**attrs, "cell_methods": "time: mean",
@@ -50,7 +72,7 @@ class SurfaceAverages:
     def pack(self):
         return dict(period=self.period, start=self.start, sums=self.sums, last=self.last)
 
-    def accumulate(self, start, end, amounts, sst0, sst1, emit):
+    def accumulate(self, start, end, amounts, sst0, sst1, emit, *, currents=None):
         dt = end - start
         pos = start
         window_start, sums = self.start, self.sums.copy()
@@ -61,6 +83,10 @@ class SurfaceAverages:
             midpoint = ((pos - start) + (stop - start)) / (2 * dt)
             increments = {name: value * (span / dt) for name, value in amounts.items()}
             increments["sst"] = (sst0 + (sst1 - sst0) * midpoint) * span
+            if currents is not None:
+                before, after = currents
+                for name, first in before.items():
+                    increments[name] = (first + (after[name] - first) * midpoint) * span
             for name, value in increments.items():
                 sums[name] = sums.get(name, 0) + value
             if stop == boundary:
@@ -84,9 +110,11 @@ def write_surface_mean(directory, grid, clock, start, end, sums):
     ds = xr.Dataset(coords=coords, attrs={**grid.attrs, "vfs_format": "coupled_surface_mean_v1"})
     ds = ds.assign_coords(time=("time", [end], {**clock, "bounds": "time_bounds"}))
     ds["time_bounds"] = (("time", "bounds"), [[start, end]], clock)
-    for name, attrs in {**FLUX_ATTRS, "sst": SST_ATTRS}.items():
+    for name, attrs in {**FLUX_ATTRS, "sst": SST_ATTRS, **CURRENT_ATTRS}.items():
+        if name in CURRENT_ATTRS and name not in sums:
+            continue  # A partial window restored from an older checkpoint.
         mean = array(sums[name]) / (end - start)
-        if name == "sst":
+        if name == "sst" or name in CURRENT_ATTRS:
             mean = np.where(ds.land_mask.values, np.nan, mean)
         ds[name] = (("time", "cell"), mean[None], {**attrs, "cell_methods": "time: mean"})
     attach_mesh_attributes(ds)

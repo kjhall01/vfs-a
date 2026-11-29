@@ -28,7 +28,7 @@ from workflows.coupled.state_io import (
 from workflows.coupled.continuation import (archive_previous_output, check_grid, check_state_layout, latest_checkpoint,
                                             lock_run, recover_inputs)
 from workflows.coupled.surface_output import (SurfaceAverages, sea_surface_temperature,
-                                              snapshot_fields, write_surface_mean)
+                                              snapshot_fields, surface_currents, write_surface_mean)
 from workflows.coupled.driver import exchange_step
 from workflows.coupled.schedule import ocean_events, event_due
 from workflows.coupled.ice_temperature import (
@@ -1121,7 +1121,7 @@ def snapshot(path, adapter, air, receiver, sea, *, last_flux=None):
     ds = xr.Dataset(data).expand_dims(time=[air.time_seconds]).assign_coords(grid.coords)
     ds.attrs.update(grid.attrs, vfs_format="coupled_snapshot_v1", description="VFS coupled instantaneous state")
     ds.time.attrs.update(clock_attrs(adapter))
-    snapshot_fields(ds, sea, last_flux, clock_attrs(adapter))
+    snapshot_fields(ds, sea, last_flux, clock_attrs(adapter), receiver.H.model.ocean.domain)
     h = ds.ocean_thickness
     depth = (h.cumsum("ocean_level") - h / 2).where((h > 0) & (ds.land_mask == 0))
     depth.attrs.update(long_name="ocean layer midpoint below instantaneous free surface", units="m", positive="down")
@@ -1499,7 +1499,8 @@ def main(argv=None):
         atomic_json(output / "configuration.json", asdict(config))
         atomic_json(output / "manifest.json", manifest)
         accepted = True
-        if (saved_output and saved_output["period"] != period) or air.time_seconds == config.days * DAY:
+        legacy_window = averages.sums and "uos" not in averages.sums
+        if legacy_window or (saved_output and saved_output["period"] != period) or air.time_seconds == config.days * DAY:
             averages.flush(air.time_seconds, emit_mean)
         if args.energy_trace:
             energy_trace = EnergyTrace(output / "energy_stages.jsonl",
@@ -1589,7 +1590,9 @@ def main(argv=None):
                 synchronize(device)
                 averages.accumulate(air.time_seconds, candidate.time_seconds, amounts,
                                     sea_surface_temperature(sea) if period else None,
-                                    sea_surface_temperature(water) if period else None, emit_mean)
+                                    sea_surface_temperature(water) if period else None, emit_mean,
+                                    currents=(surface_currents(sea, receiver.H.model.ocean.domain),
+                                              surface_currents(water, receiver.H.model.ocean.domain)) if period else None)
                 air, sea = candidate, water
                 ledger["steps"] += 1
                 ledger["external"] += report["external"]
