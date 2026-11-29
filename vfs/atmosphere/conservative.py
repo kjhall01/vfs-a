@@ -469,9 +469,13 @@ class DryHydrostaticConservativeDynamics(DryEnergy, torch.nn.Module):
         dm = interface_mass(dp)
         self._validate_mass_geometry(state, dp, dm)
         specific_scalar = state.scalar_content / dm
-        dp_e = state.mesh.cell_to_edge(dp)
-        mass_flux = state.u_e * dp_e
-        layer_div = self._layer_divergence(state, state.u_e, dp, dp_e=dp_e, mass_flux=mass_flux)
+        halo = getattr(self, "continuity_halo", None)
+        if halo is None:
+            dp_e = state.mesh.cell_to_edge(dp)
+            mass_flux = state.u_e * dp_e
+            layer_div = self._layer_divergence(state, state.u_e, dp, dp_e=dp_e, mass_flux=mass_flux)
+        else:
+            dp_e, mass_flux, layer_div = halo(dp, state.u_e)
         dps_dt = self._ps_tendency(layer_div)
         mu = self._vertical_mass_flux(state, layer_div, dps_dt)
         omega = self._omega_full(mu)

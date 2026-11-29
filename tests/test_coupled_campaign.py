@@ -953,3 +953,21 @@ def test_campaign_records_native_vapor_recovery_when_resuming(source, config, tm
     with Dataset(second / "diagnostics.nc") as ds:
         for key in ("interface_vapor_correction_events", "interface_vapor_correction_kg_m2"):
             assert ds[key][0] > 0 and ds[key][-1] == ledger[key]
+
+
+def test_continuity_halo_campaign_build(source, config):
+    with pytest.raises(ValueError, match="at least two threads"):
+        replace(config, continuity_halo=True, threads=1).validate()
+    cfg = replace(config, continuity_halo=True, threads=2)
+    adapter, air, receiver, sea = c.build(cfg, source, None, smoke_no_radiation=True)
+    kernel = adapter.model.dynamics.kernel
+    pool = kernel.continuity_halo
+    try:
+        with torch.no_grad():
+            split_air, split_sea, _ = c.advance(adapter, air, receiver, sea, cfg.physics_dt, cfg)
+            kernel.continuity_halo = None
+            base_air, base_sea, _ = c.advance(adapter, air, receiver, sea, cfg.physics_dt, cfg)
+        same_tree(c.pack(adapter, split_air, receiver, split_sea, "test", {}),
+                  c.pack(adapter, base_air, receiver, base_sea, "test", {}))
+    finally:
+        pool.close()

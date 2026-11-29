@@ -141,6 +141,7 @@ class CampaignConfig:
     ale_remap: bool = True
     threads: int = 1
     compile: bool = False
+    continuity_halo: bool = False
     fixed_mesh_transport: bool = False
     device: str = "cpu"
     dtype: str = "float64"
@@ -182,6 +183,7 @@ class CampaignConfig:
             "backscatter",
             "ale_remap",
             "compile",
+            "continuity_halo",
             "fixed_mesh_transport",
             "overlap_dynamics",
         ):
@@ -192,6 +194,8 @@ class CampaignConfig:
             raise ValueError("average_hours must express a nonnegative whole number of seconds")
         if self.matched_shelf_momentum and not (self.shelf_redi and self.partial_cell_layers):
             raise ValueError("matched_shelf_momentum requires partial_cell_layers and shelf_redi")
+        if self.continuity_halo and (torch.device(self.device).type != "cpu" or self.threads < 2):
+            raise ValueError("continuity_halo requires CPU and at least two threads")
         if self.fixed_mesh_transport and (not self.compile or torch.device(self.device).type != "cpu"):
             raise ValueError("fixed_mesh_transport requires compile on CPU")
         if self.overlap_dynamics and torch.device(self.device).type != "cpu":
@@ -623,6 +627,10 @@ def build(
     sea, _, _ = owner.phase_step(sea, 1, torch.zeros_like(area[:, :1]))
     configure_compilation(adapter, receiver, enabled=config.compile,
                           fixed_mesh_transport=config.fixed_mesh_transport)
+    if config.continuity_halo:
+        from vfs.atmosphere.continuity_halo import ContinuityHalo
+        adapter.model.dynamics.kernel.continuity_halo = ContinuityHalo(
+            mesh, config.atmosphere_levels, config.threads, compiled=config.compile)
     return adapter, air, receiver, sea
 
 
@@ -1190,6 +1198,8 @@ def main(argv=None):
     parser.add_argument("--dtype", choices=("float32", "float64"), help="Floating-point precision; MPS requires float32 (overrides YAML)")
     parser.add_argument("--overlap-dynamics", action=argparse.BooleanOptionalAction, default=None,
                         help="Run CPU atmosphere and ocean dynamics concurrently before surface exchange")
+    parser.add_argument("--continuity-halo", action=argparse.BooleanOptionalAction, default=None,
+                        help="Split atmospheric mass continuity across two CPU processes")
     parser.add_argument("--fixed-mesh-transport", action=argparse.BooleanOptionalAction, default=None,
                         help="Use ordered cell gathers for moist and cloud transport (CPU with --compile)")
     parser.add_argument("--threads", type=int, help="CPU thread count, including host work for GPU (overrides YAML)")
@@ -1246,7 +1256,7 @@ def main(argv=None):
         parser.error("--resume-compatible-manifest requires --resume")
     if args.preflight and args.energy_trace:
         parser.error("--energy-trace does not support --preflight")
-    override_keys = ("device", "dtype", "threads", "compile", "fixed_mesh_transport", "overlap_dynamics", "average_hours",
+    override_keys = ("device", "dtype", "threads", "compile", "continuity_halo", "fixed_mesh_transport", "overlap_dynamics", "average_hours",
                      "atmosphere_vertical_momentum")
     overrides = {name: getattr(args, name) for name in override_keys if getattr(args, name) is not None}
     if args.config:
@@ -1331,6 +1341,12 @@ def main(argv=None):
             smoke_no_radiation=args.smoke_no_radiation,
             generator_xyz=generators, island=args.island, geography=geography,
         )
+        if config.continuity_halo:
+            halo = adapter.model.dynamics.kernel.continuity_halo
+            execution.callback(halo.close)
+            logger.info("Atmospheric continuity halo: owned cells %s, ghost cells %s, ghost edges %s",
+                        [len(p.cells) for p in halo.parts], [len(p.peer_cells) for p in halo.parts],
+                        [len(p.peer_edges) for p in halo.parts])
         adapter.campaign_mesh_sha256 = mesh_info.get("sha256")
         adapter.logger = logger
         logger.info("Ice–ocean drag=%s, matched shelf momentum=%s",
@@ -1418,7 +1434,7 @@ def main(argv=None):
                 requested_method = config.atmosphere_dynamics_integrator
                 switch_to_four_stages = saved_method == "ssprk3" and requested_method == "ssprk43"
                 expected_config = {"matched_shelf_momentum": False, "ice_ocean_drag": "midpoint", "average_hours": 6,
-                                   "atmosphere_vertical_momentum": "centered", "fixed_mesh_transport": False, **saved_config, "days": config.days,
+                                   "atmosphere_vertical_momentum": "centered", "fixed_mesh_transport": False, "continuity_halo": False, **saved_config, "days": config.days,
                                    "atmosphere_dynamics_integrator": requested_method}
                 if (expected_config != asdict(config) or
                         (saved_method != requested_method and not switch_to_four_stages)):
