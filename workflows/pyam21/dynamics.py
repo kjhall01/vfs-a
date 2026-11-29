@@ -44,6 +44,7 @@ def advance_dynamics(adapter, state, dt, *, integrator="ssprk3"):
             stage_dt * F,
             stage_dt * F[:, None] * face,
             target_mass=mass(end).flatten(),
+            fixed_mesh=getattr(model.transport, "fixed_mesh_transport", None),
         )
         return end, amounts[:, 1].reshape_as(m)
 

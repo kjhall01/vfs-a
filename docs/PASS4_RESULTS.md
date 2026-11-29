@@ -1,5 +1,23 @@
 # Pass 4 — physical-field workflow
 
+## Ordered atmospheric transport on CPU
+
+Enable the experimental CPU path with `--compile --fixed-mesh-transport` or
+`compile: true` and `fixed_mesh_transport: true` in the campaign configuration.
+The topology lookup belongs to the model and is rebuilt from its mesh at startup.
+The compiled gather uses fixed shapes for two- and four-channel CP transfers.
+It sums directed fluxes and positive outgoing correction demands in edge order,
+including the vertical links in each endpoint pass. Generic graphs retain the
+indexed-add implementation. Use `--no-fixed-mesh-transport` for an A/B comparison.
+
+A Linux CPU float64 replay from day 145 used 4,096 cells, eight threads, the
+existing nine compiled regions and no radiation or output I/O. Three consecutive
+20-minute intervals took 26.36 s with indexed additions and 24.92 s with the
+gathers after warm-up. The gather was faster in two of three individual intervals.
+All checkpoint tensors compared exactly after each interval, as did the global
+energy, water and salt inventories. These short forward timings cover one host.
+The default path passed 142 corrected-Gibbs and 93 dry portable fixture comparisons.
+
 ## Full-column atmospheric upwinding
 
 The coupled campaign exposes `atmosphere_vertical_momentum: upwind` through
