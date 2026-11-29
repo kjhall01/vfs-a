@@ -18,8 +18,20 @@ def advance_dynamics(adapter, state, dt, *, integrator="ssprk3"):
         raise ValueError("cloud transport requires bounded moist Euler stages")
     if integrator not in ("ssprk3", "ssprk43"):
         raise ValueError("atmosphere dynamics integrator must be ssprk3 or ssprk43")
-    stage_dt = dt / 2 if integrator == "ssprk43" else dt
     adapter.check(state)
+    resident = getattr(adapter, "resident_atmosphere", None)
+    if resident is None:
+        end, cloud = dynamics_fields(model, state.atmosphere, state.cloud_fraction, dt, integrator)
+    else:
+        end, cloud = resident.advance(state.atmosphere, state.cloud_fraction, dt, integrator)
+    result = replace(state, atmosphere=end, cloud_fraction=cloud)
+    adapter.check(result)
+    return result
+
+
+def dynamics_fields(model, initial, cloud, dt, integrator, *, exchange=None):
+    """Advance native atmospheric fields, optionally refreshing ghosts after each Euler map."""
+    stage_dt = dt / 2 if integrator == "ssprk43" else dt
     area = model.mesh.cell_area[:, None]
 
     def mass(s):
@@ -45,11 +57,14 @@ def advance_dynamics(adapter, state, dt, *, integrator="ssprk3"):
             stage_dt * F[:, None] * face,
             target_mass=mass(end).flatten(),
             fixed_mesh=getattr(model.transport, "fixed_mesh_transport", None),
+            partition=getattr(model.transport, "partition", None),
         )
-        return end, amounts[:, 1].reshape_as(m)
+        amount = amounts[:, 1].reshape_as(m)
+        if exchange is not None:
+            exchange(end, amount)
+        return end, amount
 
-    initial = state.atmosphere
-    C = mass(initial) * state.cloud_fraction
+    C = mass(initial) * cloud
     s1, c1 = euler(initial, C)
     s1e, c1e = euler(s1, c1)
     if integrator == "ssprk43":
@@ -63,10 +78,7 @@ def advance_dynamics(adapter, state, dt, *, integrator="ssprk3"):
         s2e, c2e = euler(s2, c2)
         end = initial.combine(s2e, a=1 / 3, b=2 / 3)
         cloud_amount = (1 / 3) * C + (2 / 3) * c2e
-    cloud = cloud_amount / mass(end)
-    result = replace(state, atmosphere=end, cloud_fraction=cloud)
-    adapter.check(result)
-    return result
+    return end, cloud_amount / mass(end)
 
 
 def pressure_velocity(adapter, state):

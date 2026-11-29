@@ -161,6 +161,7 @@ class BoundedGibbs:
             target=target_amount,
             floors=floors,
             fixed_mesh=self.fixed_mesh_transport,
+            partition=getattr(self, "partition", None),
         )
         trace_change = torch.cat([info["delta_s"][:, None], info["delta_q"][:, 1:]], -1)
         # 4. Limiting changes Gibbs traces. Area-normalized energy derivatives

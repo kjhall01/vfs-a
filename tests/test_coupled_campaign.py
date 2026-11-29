@@ -971,3 +971,19 @@ def test_continuity_halo_campaign_build(source, config):
                   c.pack(adapter, base_air, receiver, base_sea, "test", {}))
     finally:
         pool.close()
+
+
+@pytest.mark.parametrize("method", ["ssprk3", "ssprk43"])
+def test_resident_atmosphere_campaign(source, config, method):
+    cfg = replace(config, threads=2, resident_atmosphere=True, atmosphere_dynamics_integrator=method)
+    adapter, air, receiver, sea = c.build(cfg, source, None, smoke_no_radiation=True)
+    pool = adapter.resident_atmosphere
+    try:
+        with torch.no_grad():
+            x, y, _ = c.advance(adapter, air, receiver, sea, cfg.physics_dt, cfg)
+            adapter.resident_atmosphere = None
+            ref, water, _ = c.advance(adapter, air, receiver, sea, cfg.physics_dt, cfg)
+        same_tree(c.pack(adapter, x, receiver, y, "test", {}),
+                  c.pack(adapter, ref, receiver, water, "test", {}))
+    finally:
+        pool.close()

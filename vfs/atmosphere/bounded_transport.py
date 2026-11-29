@@ -63,7 +63,7 @@ def divergence(i, j, flux, nodes):
     )
 
 
-def bounded_transfer(m0, Q0, i, j, G, J, floors=None, *, safety=0.9, target_mass=None, fixed_mesh=None):
+def bounded_transfer(m0, Q0, i, j, G, J, floors=None, *, safety=0.9, target_mass=None, fixed_mesh=None, partition=None):
     """Return species amounts and one common limited flux for all species.
 
     m0/target_mass (N,) and Q0 (N,4) are Pa m²; G (H,) and J (H,4)
@@ -136,7 +136,9 @@ def bounded_transfer(m0, Q0, i, j, G, J, floors=None, *, safety=0.9, target_mass
 
     high = Q0 + species_divergence(J)
     # Exact recovery, including fluxes, whenever the proposed amounts are safe.
-    if bool((high >= lower).all()):
+    admissible = high >= lower
+    safe = bool(admissible.all()) if partition is None else partition.all_owned(admissible)
+    if safe:
         return (
             high,
             J,
@@ -145,7 +147,9 @@ def bounded_transfer(m0, Q0, i, j, G, J, floors=None, *, safety=0.9, target_mass
     out = G.new_zeros(nodes)
     out.index_add_(0, i, G.clamp_min(0))
     out.index_add_(0, j, (-G).clamp_min(0))
-    steps = max(1, math.ceil(float((out / torch.minimum(m0, m1)).max()) / safety))
+    ratio = out / torch.minimum(m0, m1)
+    peak = float(ratio.max()) if partition is None else partition.max_owned(ratio)
+    steps = max(1, math.ceil(peak / safety))
     # Donor reference on the straight carrier path. low is a running amount
     # ledger; lowflux is cumulative transfer; lowface is the mean donor fraction.
     low = Q0
@@ -158,6 +162,8 @@ def bounded_transfer(m0, Q0, i, j, G, J, floors=None, *, safety=0.9, target_mass
         lowface = lowface + donor / steps
         transfer = (G / steps)[:, None] * donor
         low = low + species_divergence(transfer)
+        if partition is not None and k + 1 < steps:
+            partition.refresh_donor(low)
         lowflux = lowflux + transfer
     anti = J - lowflux
     # anti (H,4), Pa m², is the correction to donor transfer. demand (N,4)
@@ -201,7 +207,7 @@ def bounded_transfer(m0, Q0, i, j, G, J, floors=None, *, safety=0.9, target_mass
     )
 
 
-def limited_traces(m, q, sh, qh, eta, i, j, F, dt, *, target=None, floors=None, fixed_mesh=None):
+def limited_traces(m, q, sh, qh, eta, i, j, F, dt, *, target=None, floors=None, fixed_mesh=None, partition=None):
     """Limit the ACTUAL high flux; pair its change without dividing by F.
 
     m (N,) is Pa m²; q (N,4) and qh (H,4) are species fractions. sh (H,)
@@ -221,9 +227,12 @@ def limited_traces(m, q, sh, qh, eta, i, j, F, dt, *, target=None, floors=None, 
     # Make implicit dry flux exactly complementary to the three water fluxes.
     J = torch.cat([(G - J[:, 1:].sum(-1))[:, None], J[:, 1:]], -1)
     Q, flux, info = bounded_transfer(
-        m, m[:, None] * q, i, j, G, J, floors, target_mass=target, fixed_mesh=fixed_mesh
+        m, m[:, None] * q, i, j, G, J, floors, target_mass=target, fixed_mesh=fixed_mesh, partition=partition
     )
-    if info["limited_faces"]:
+    limited = info["limited_faces"]
+    if partition is not None and info["substeps"]:
+        limited = partition.any_limited(info["beta"])
+    if limited:
         # Recover the trace CHANGE from beta/donor fractions, not flux/F:
         # zero carrier faces remain well-defined. Q/flux stay authoritative.
         dq = (1 - info["beta"][:, None]) * (info["low_face"] - qh)
