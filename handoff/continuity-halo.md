@@ -6,3 +6,6 @@ replay, numerical comparisons and timings are in the
 
 The subsequent [resident-atmosphere experiment](../docs/RESIDENT_ATMOSPHERE.md)
 advances the full atmospheric dynamics timestep and transports cloud on both ranks.
+
+The [resident coupled campaign](../docs/RESIDENT_COUPLED.md) advances the full
+radiation-off coastal interval on both workers and supports native campaign output and restart.

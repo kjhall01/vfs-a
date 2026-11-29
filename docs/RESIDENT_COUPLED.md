@@ -1,0 +1,64 @@
+# Coupled intervals on two resident CPU workers
+
+On the experimental branch, the campaign option `--resident-coupled --threads 8` starts two Python processes with four PyTorch threads each. Both advance their geographic subdomains through atmospheric dynamics, ocean and ice dynamics, mixing, GM/Redi, eddy dissipation, PyAM2.1 column physics, land, runoff, surface exchange and scheduled ALE. The configuration equivalents are `resident_coupled: true` and `threads: 8`. This path currently supports CPU float64, coastal land and ocean on each patch, native-edge ice drag, and radiation-off physics. GM/Redi uses the shelf operator and ALE uses the partial-cell projection in this mode.
+
+## Run from the day-145 checkpoint
+
+Set `PYAM21` to the PyAM2.1 checkout, `MESH` to the matching saved mesh, and `CHECKPOINT` to `restart_12528000.nc`. Run from the VFS checkout with PyAM2.1 importable. This example advances six 1,200-second intervals to day 145 plus two hours. The checkpoint supplies the static geography.
+
+```bash
+export OMP_WAIT_POLICY=PASSIVE
+python -m workflows.coupled.campaign \
+  --config workflows/coupled/earth_shelf_4096_395d_native_drag.yaml \
+  --source "$PYAM21" --mesh "$MESH" --geography "$CHECKPOINT" \
+  --resume "$CHECKPOINT" --output day145-halo \
+  --resident-coupled --threads 8 --no-overlap-dynamics \
+  --atmosphere-vertical-momentum upwind --smoke-no-radiation \
+  --stop-after-days 145.08333333333334 --verbose
+```
+
+An explicit radiation-off `--resume` into a new directory discards the saved radiation cache and logs the change. Smoke runs allow up to one simulated day from the segment start. To continue this example in place for another two hours:
+
+```bash
+python -m workflows.coupled.campaign --output day145-halo --restart \
+  --stop-after-days 145.16666666666666 --verbose
+```
+
+For a fresh run, supply the matching geography, omit `--resume` and choose an end time within the first day. The driver writes native snapshots and restarts, diagnostic records, and configured surface averages. If a worker exits during the integration, the driver recovers the most recent completed disk checkpoint.
+
+## Partition and output boundaries
+
+Each worker owns 2,048 of the 4,096 cells and the edges whose first endpoint it owns. The workers retain native cell and edge ordering, extend each subdomain by five adjacency rings, and include additional adjacent cells to align the horizontal extent for vectorized CPU kernels. In this case each worker evaluates 2,624 cells. The overlap includes duplicate computation. Each prognostic cell and edge has one owner.
+
+Workers exchange boundary rows after atmospheric Euler stages, during ocean and ice integration, between vertical mixing and GM/Redi substeps, and across the surface exchange. The bounded atmospheric donor decision, ocean carrier retries, GM/Redi funding and ALE deferrals are coordinated between ranks. Runoff uses the global nearest-wet outlet computed at initialization. Local coastal reconstruction uses the full mesh's kinetic wind coefficients. Land prognostics have their own compact row map.
+
+The parent receives the interval ledger and owned surface fields for averaging. It gathers full native fields when diagnostics, a snapshot, or a restart is due. The physical state stays resident between intervals. Event counts use owned cells, edges or flux rows. The global energy, water and salt inventories at output use the campaign's native reductions on the gathered state.
+
+## Reproduce the throughput and numerical comparison
+
+```bash
+OMP_WAIT_POLICY=PASSIVE python -m tools.profile_resident_coupled \
+  --config workflows/coupled/earth_shelf_4096_395d_native_drag.yaml \
+  --atmosphere-vertical-momentum upwind --mesh "$MESH" \
+  --restart "$CHECKPOINT" --source "$PYAM21" --threads 4 --intervals 4 --exact
+```
+
+In the **profiler**, `--threads` is the number **per worker**. It warms each layout from the same initial state, times consecutive coupled intervals, then compares both serial controls with the assembled solution after each interval. Full verification gathers, inventories and file writes are outside the timer. `--exact` checks checkpoint fields, precipitation, evaporation, the surface exchange and the global inventories. Interval ledger differences are printed separately. `--snapshots DIR` writes the distributed trajectory to native NetCDF files. `--worker-only` runs the two workers without the serial controls.
+
+## Day-145 results
+
+The measured run used 4,096 columns, 32 atmospheric levels, 40 ocean levels, all-interface upwind atmospheric momentum, SSPRK43 dynamics, PyAM2.1 with radiation off, native-edge ice drag, partial-cell shelf transport and compiled CPU float64 kernels. The host reported an Intel Xeon Platinum 8573C and PyTorch 2.14.1+cpu. The experiment used passive OpenMP waiting. Each measurement covers a 1,200-second coupled interval, including worker communication, the interval report and the surface fields for averaging.
+
+| CPU layout | Interval 1 (s) | Interval 2 (s) | Interval 3 (s) | Interval 4 with ALE (s) | Mean (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| One process, four threads | 14.444 | 14.372 | 10.995 | 15.890 | 13.925 |
+| One process, eight threads | 13.026 | 13.212 | 13.157 | 15.899 | 13.824 |
+| Two workers, four threads each | 11.031 | 11.346 | 11.659 | 13.609 | 11.911 |
+
+Throughput increased by 16% over one eight-thread process and 17% over one four-thread process across these four intervals. Startup, compilation warm-up, independent verification and writing files were excluded. The timings apply to this short Linux CPU workload. Radiation-on throughput, multiyear behavior and Mac performance remain unmeasured.
+
+After **each** of the four compiled intervals, both serial controls and the partitioned solution agreed byte for byte in all 41 native checkpoint tensors and in the recorded surface exchange, including precipitation and evaporation. Global energy, water and salt inventories agreed when reduced with the same thread setting. Regional floating-point sums in the interval ledger can differ. In particular, the distributed ALE diagnostic sums owned column residuals and reservoir changes, while the serial diagnostic subtracts the global Hamiltonians. This difference is reported in the profiler.
+
+A separate uncompiled campaign ran two intervals, restarted in place, and continued to six intervals total. The final checkpoint tensors, restored output buffers and two hourly NetCDF surface averages matched an uninterrupted serial control. The accumulated ALE energy-change diagnostic differed by 3.96e-7 J/m² in that comparison. The equality checks concern this restart, forcing configuration and elapsed time.
+
+The fresh island campaign preflight also passed its bitwise restart replay. The focused campaign, PyAM2.1, exchange, shelf and partition test selection had 176 passes and one skip. One legacy test for extending a run with an audited historical source manifest failed with the same source-digest rejection on the unmodified experimental parent. Ordinary NetCDF restart uses grid and state-layout validation. The installed-wheel portable fixture comparisons passed for 142 moist and 93 dry tensors.

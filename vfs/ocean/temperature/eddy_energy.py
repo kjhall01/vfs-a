@@ -219,8 +219,11 @@ class EddyDissipation:
         model._check_eddy(end)  # other fields validated by the matched heat solve
         H = model.hamiltonian
         thermal = H.finite_change(state, end, include_eddy=False)
+        dissipated = H.mass_area(s) * (state.eddy_h - end.eddy_h)
+        if partition := getattr(model.ocean, "partition", None):
+            dissipated = dissipated[partition.owned]
         return end, EddyDissipationReport(
-            (H.mass_area(s) * (state.eddy_h - end.eddy_h)).sum(),
+            dissipated.sum(),
             thermal.sum(),
             H.finite_change(state, end),
         )

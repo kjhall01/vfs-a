@@ -464,6 +464,9 @@ class OceanIce:
     def drag_step(self, state, dt):
         from vfs.ice.ice_drag import edge_drag, midpoint_drag
 
+        if partition := getattr(self, "partition", None):
+            partition.sync_drag(state)
+
         if not math.isfinite(dt) or dt <= 0:
             raise ValueError("positive finite dt required")
         if self.drag_scheme == "native_edge":

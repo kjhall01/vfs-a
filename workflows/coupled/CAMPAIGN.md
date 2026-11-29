@@ -489,3 +489,9 @@ writes the pre-ALE ocean input and a result report, not a production restart.
 It fails if the interval needs a fresh optics call; cached fields are never
 extended past their scheduled refresh. `--compile` is available for comparison.
 After updating source, use a NetCDF checkpoint with `--restart` or `--resume` to continue on the original grid.
+
+## Experimental CPU geographic decomposition
+
+Use `--resident-coupled --threads 8` for two workers with four threads each
+in a radiation-off coastal campaign. See the [day-145 command, verification
+and timing comparison](../../docs/RESIDENT_COUPLED.md).

@@ -141,6 +141,7 @@ class CampaignConfig:
     ale_remap: bool = True
     threads: int = 1
     compile: bool = False
+    resident_coupled: bool = False
     resident_atmosphere: bool = False
     continuity_halo: bool = False
     fixed_mesh_transport: bool = False
@@ -185,6 +186,7 @@ class CampaignConfig:
             "ale_remap",
             "compile",
             "resident_atmosphere",
+            "resident_coupled",
             "continuity_halo",
             "fixed_mesh_transport",
             "overlap_dynamics",
@@ -196,6 +198,17 @@ class CampaignConfig:
             raise ValueError("average_hours must express a nonnegative whole number of seconds")
         if self.matched_shelf_momentum and not (self.shelf_redi and self.partial_cell_layers):
             raise ValueError("matched_shelf_momentum requires partial_cell_layers and shelf_redi")
+        if self.resident_coupled:
+            if self.dtype != "float64":
+                raise ValueError("resident_coupled requires float64 native geometry")
+            if torch.device(self.device).type != "cpu" or self.threads < 2 or self.threads % 2:
+                raise ValueError("resident_coupled requires an even total CPU thread count of at least two")
+            if self.resident_atmosphere or self.continuity_halo or self.overlap_dynamics:
+                raise ValueError("resident_coupled owns atmosphere and ocean execution on each worker")
+            if self.ale_remap and not self.partial_cell_layers:
+                raise ValueError("resident ALE requires the coordinated partial-cell projection")
+            if self.ice_ocean_drag != "native_edge" or (self.gm_redi and not self.shelf_redi):
+                raise ValueError("resident_coupled requires native_edge ice drag and shelf GM/Redi when enabled")
         if self.resident_atmosphere and self.continuity_halo:
             raise ValueError("choose one atmospheric halo implementation")
         if self.resident_atmosphere and (torch.device(self.device).type != "cpu" or self.threads < 2):
@@ -337,9 +350,14 @@ def mesoscale_step(receiver, sea, dt, config, *, on_event=None):
     area = sea.coupled.ocean.ocean.mesh.cell_area
     report = dict.fromkeys(OCEAN_SUMS + OCEAN_PEAKS, 0.0)
     ocean = sea.coupled.ocean
+    partition = getattr(receiver, "partition", None)
+    owned = partition.owned if partition else slice(None)
+    area_total = area[owned].sum()
     if config.gm_redi:
         eddy = gm_redi_operator(config)
         for substep in range(config.eddy_substeps):
+            if partition:
+                partition.sync_ocean(ocean)
             ocean, r = eddy.apply(model, ocean, dt / config.eddy_substeps)
             if on_event is not None:
                 on_event("gmredi", ocean, {"substep": substep + 1, "substeps": config.eddy_substeps})
@@ -354,29 +372,29 @@ def mesoscale_step(receiver, sea, dt, config, *, on_event=None):
             report["redi_energy_deficit_max_J_kg"] = max(
                 report["redi_energy_deficit_max_J_kg"], r.redi_energy_deficit_max_J_kg
             )
-            report["gm_exchange_J_m2"] += float(r.gm_reservoir_exchange / area.sum())
+            report["gm_exchange_J_m2"] += float(r.gm_reservoir_exchange / area_total)
             report["redi_exchange_J_m2"] += float(
-                r.redi_reservoir_exchange / area.sum()
+                r.redi_reservoir_exchange / area_total
             )
             report["gm_outflow_fraction"] = max(
-                report["gm_outflow_fraction"], float(r.gm_outflow_fraction.max())
+                report["gm_outflow_fraction"], float(r.gm_outflow_fraction[owned].max())
             )
             report["redi_step_number"] = max(
-                report["redi_step_number"], float(r.redi_step_number.max())
+                report["redi_step_number"], float(r.redi_step_number[owned].max())
             )
             for residual in (r.gm_local_energy_residual, r.redi_local_energy_residual):
                 report["gmredi_local_residual_J_m2"] = max(
                     report["gmredi_local_residual_J_m2"],
-                    float((residual / area[:, None]).abs().max()),
+                    float((residual / area[:, None])[owned].abs().max()),
                 )
     if config.eddy_dissipation:
         ocean, r = EddyDissipation(config.eddy_decay_days * DAY).apply(model, ocean, dt)
         if on_event is not None:
             on_event("eddy_dissipation", ocean, {})
         report["eddy_decay_steps"] = 1
-        report["eddy_dissipation_J_m2"] = float(r.dissipated_energy / area.sum())
+        report["eddy_dissipation_J_m2"] = float(r.dissipated_energy / area_total)
         report["eddy_decay_local_residual_J_m2"] = float(
-            (r.local_energy_residual / area[:, None]).abs().max()
+            (r.local_energy_residual / area[:, None])[owned].abs().max()
         )
     return replace(sea, coupled=replace(sea.coupled, ocean=ocean)), report
 
@@ -392,6 +410,9 @@ def ale_step(receiver, sea, config):
     if not config.ale_remap:
         return sea, report
     model = receiver.H.model
+    partition = getattr(receiver, "partition", None)
+    if partition is not None:
+        partition.sync_sea(sea)
     initial = sea.coupled.ocean
     s = initial.ocean
     fractions = rest_thickness(config).to(s.h)
@@ -402,6 +423,9 @@ def ale_step(receiver, sea, config):
     target = s.h.sum(-1, keepdim=True) * fractions
     if s.column.active_layers is None:
         ocean, r = model.remap_with_report(initial, target)
+    elif partition is not None:
+        (ocean, r), deferred = partition.remap(model, initial, target)
+        report["ale_deferred_columns"] = int(deferred.sum())
     else:
         domain = model.ocean.domain
         left, right = s.mesh.cellsOnEdge[domain.active_edge].T
@@ -427,15 +451,26 @@ def ale_step(receiver, sea, config):
                 deferred |= additional
         report["ale_deferred_columns"] = int(deferred.sum())
     report["ale_steps"] = 1
-    report["ale_changed_columns"] = r.changed_columns
-    # Keep remap error visible in the numerical ledger, never external forcing.
-    report["ale_energy_change_J_m2"] = float(
-        (model.total_energy(ocean) - model.total_energy(initial))
-        / s.mesh.cell_area.sum()
-    )
-    report["ale_column_residual_J_m2"] = float(
-        (r.column_energy_residual / s.mesh.cell_area).abs().max()
-    )
+    if partition is None:
+        report["ale_changed_columns"] = r.changed_columns
+        # Keep remap error visible in the numerical ledger, never external forcing.
+        report["ale_energy_change_J_m2"] = float(
+            (model.total_energy(ocean) - model.total_energy(initial))
+            / s.mesh.cell_area.sum()
+        )
+        report["ale_column_residual_J_m2"] = float(
+            (r.column_energy_residual / s.mesh.cell_area).abs().max()
+        )
+    else:
+        owned = partition.owned
+        report["ale_changed_columns"] = int((ocean.ocean.h[owned] != s.h[owned]).any(-1).sum())
+        # The remapper already provides its column-local resolved Hamiltonian
+        # change. Add the two prognostic reservoirs on the same owned columns.
+        mass = model.hamiltonian.mass_area(s)
+        storage = mass * ((ocean.tke_h - initial.tke_h) + (ocean.eddy_h - initial.eddy_h))
+        area = s.mesh.cell_area[owned]
+        report["ale_energy_change_J_m2"] = float((r.column_energy_residual + storage.sum(-1))[owned].sum() / area.sum())
+        report["ale_column_residual_J_m2"] = float((r.column_energy_residual[owned] / area).abs().max())
     return replace(sea, coupled=replace(sea.coupled, ocean=ocean)), report
 
 
@@ -484,7 +519,7 @@ def load_geography(path, *, mesh_sha256=None, xyz=None):
 
 
 def build(
-    config, source, radiation_data, *, smoke_no_radiation=False, generator_xyz=None, geography=None, island=False
+    config, source, radiation_data, *, smoke_no_radiation=False, generator_xyz=None, geography=None, island=False, mesh=None
 ):
     config.validate()
     device = resolve_device(config.device)
@@ -542,6 +577,7 @@ def build(
         surface_height_m=height,
         device=device,
         dtype=dtype,
+        mesh=mesh,
         mesh_options=dict(
             lloyd_iters=config.lloyd_iterations,
             generator_xyz=generator_xyz,
@@ -683,6 +719,8 @@ def _advance_water(adapter, evolved, receiver, sea, dt, config, trace):
         )
         ocean_report["ocean_carrier_subdivisions"] += r.carrier_subdivisions
         snow_external = float(r.external_energy / A.sum())
+        if getattr(receiver, "partition", None) is not None and snow_external != 0:
+            raise ValueError("partitioned snow step received an unaccounted external forcing")
         external += snow_external
         if event.mixing_dt is not None and not inline_mixing:
             water, mixing = receiver.snow.mixing_step_with_report(
@@ -725,7 +763,7 @@ def interface_vapor_totals(area, correction):
                 interface_vapor_correction_kg_m2=float((area[cells] * correction["vapor_added_kg_m2"]).sum() / area.sum()))
 
 
-def advance(adapter, air, receiver, sea, dt, config, *, trace=None, surface_amounts=None):
+def advance(adapter, air, receiver, sea, dt, config, *, trace=None, surface_amounts=None, exchange_fields=None):
     """Join the independent dynamics advances before the atomic surface exchange."""
     if trace is not None:
         trace.begin(adapter, air, receiver, sea)
@@ -748,38 +786,55 @@ def advance(adapter, air, receiver, sea, dt, config, *, trace=None, surface_amou
         evolved = _advance_air(adapter, air, receiver, sea, dt, config, trace)
         water, external, ocean_report = _advance_water(adapter, evolved, receiver, sea, dt, config, trace)
     A = adapter.model.mesh.cell_area
+    if partition := getattr(receiver, "partition", None):
+        partition.sync_sea(water)
     evolved, water, x, ar, sr = exchange_step(
         adapter, evolved, receiver, water, dt, omega=pressure_velocity(adapter, evolved)
     )
+    if exchange_fields is not None:
+        exchange_fields["exchange"] = vars(x).copy()
+        exchange_fields["exchange"]["runoff_received"] = sr.runoff_received
+        exchange_fields["exchange"]["runoff_gravity_heat"] = sr.runoff_gravity_heat
+    owned = partition.owned if partition else slice(None)
+    if partition:
+        A = A * partition.owned
     exchange_external = float((A * x.toa).sum() / A.sum())
     exchange_upstream = float((A * ar.energy_changes["am2_energy_residual"]).sum() / A.sum())
     vapor_report = dict.fromkeys(VAPOR_SUMS + VAPOR_PEAKS, 0.0)
     if "ice_sublimation_limited" in ar.column_result:
-        ocean_report["ice_sublimation_limited_tiles"] = int(ar.column_result["ice_sublimation_limited"].sum())
+        ocean_report["ice_sublimation_limited_tiles"] = int(ar.column_result["ice_sublimation_limited"][owned].sum())
         withheld = ar.column_result["ice_sublimation_withheld"].sum(-1)
         ocean_report["ice_sublimation_withheld_kg_m2"] = float((A * withheld).sum() / A.sum())
     if ar.interface_vapor_correction is not None:
-        vapor_report.update(interface_vapor_totals(A, ar.interface_vapor_correction))
+        correction = ar.interface_vapor_correction
+        vapor_report.update(interface_vapor_totals(A, correction))
+        if partition:
+            vapor_report["interface_vapor_correction_events"] = int(owned[correction["indices"][:, 0]].sum())
     if ar.vapor_correction is not None:
         correction = ar.vapor_correction
         cell = correction["indices"][:, 0]
+        events = correction.get("recipient_count", cell.numel())
+        residual = correction["am2_energy_residual_J_m2"]
+        if partition:
+            events = int((owned[cell] & (correction["upstream_tracers"][:, 0] <= 0)).sum())
+            residual = residual[owned[cell]]
         vapor_report.update(
-            vapor_correction_events=correction.get("recipient_count", cell.numel()),
+            vapor_correction_events=events,
             vapor_correction_kg_m2=float(
                 (A[cell] * correction["vapor_added_kg_m2"]).sum() / A.sum()
             ),
             vapor_correction_proxy_residual_J_m2=float(
-                correction["am2_energy_residual_J_m2"].abs().max()
+                residual.abs().max() if residual.numel() else 0.
             ),
         )
     if trace is not None:
         trace.observe("atmosphere_surface_exchange", adapter, evolved, receiver,
                       water, external=exchange_external, upstream=exchange_upstream,
                       details={**vapor_report,
-                               "surface_residual_max_J": float(sr.energy_residual.abs().max()),
-                               "air_residual_max_J": float(ar.energy_transfer["layer_residual"].abs().max()),
+                               "surface_residual_max_J": float(sr.energy_residual[owned].abs().max()),
+                               "air_residual_max_J": float(ar.energy_transfer["layer_residual"][owned].abs().max()),
                                "radiation_residual_max_W": float(
-                                   ar.energy_changes["radiation_flux_residual"].abs().max() / dt)})
+                                   ar.energy_changes["radiation_flux_residual"][owned].abs().max() / dt)})
     # Immediately consume latent excess at the melting constraint, rather than
     # leaving an artificially warm ice-covered top ocean layer until next step.
     water, _, _ = receiver.snow.phase_step(
@@ -812,10 +867,10 @@ def advance(adapter, air, receiver, sea, dt, config, *, trace=None, surface_amou
             **vapor_report,
             external=external + exchange_external,
             upstream=exchange_upstream,
-            surface_residual=float(sr.energy_residual.abs().max()),
-            air_residual=float(ar.energy_transfer["layer_residual"].abs().max()),
+            surface_residual=float(sr.energy_residual[owned].abs().max()),
+            air_residual=float(ar.energy_transfer["layer_residual"][owned].abs().max()),
             radiation_residual=float(
-                ar.energy_changes["radiation_flux_residual"].abs().max() / dt
+                ar.energy_changes["radiation_flux_residual"][owned].abs().max() / dt
             ),
             radiation_energy_residual=float(
                 (A * ar.energy_changes["radiation_flux_residual"]).sum() / A.sum()
@@ -1207,6 +1262,8 @@ def main(argv=None):
     parser.add_argument("--dtype", choices=("float32", "float64"), help="Floating-point precision; MPS requires float32 (overrides YAML)")
     parser.add_argument("--overlap-dynamics", action=argparse.BooleanOptionalAction, default=None,
                         help="Run CPU atmosphere and ocean dynamics concurrently before surface exchange")
+    parser.add_argument("--resident-coupled", action=argparse.BooleanOptionalAction, default=None,
+                        help="Advance the complete radiation-off coastal interval on two persistent CPU workers")
     parser.add_argument("--resident-atmosphere", action=argparse.BooleanOptionalAction, default=None,
                         help="Advance full atmospheric dycore steps on two persistent CPU workers")
     parser.add_argument("--continuity-halo", action=argparse.BooleanOptionalAction, default=None,
@@ -1267,7 +1324,7 @@ def main(argv=None):
         parser.error("--resume-compatible-manifest requires --resume")
     if args.preflight and args.energy_trace:
         parser.error("--energy-trace does not support --preflight")
-    override_keys = ("device", "dtype", "threads", "compile", "resident_atmosphere", "continuity_halo", "fixed_mesh_transport", "overlap_dynamics", "average_hours",
+    override_keys = ("device", "dtype", "threads", "compile", "resident_coupled", "resident_atmosphere", "continuity_halo", "fixed_mesh_transport", "overlap_dynamics", "average_hours",
                      "atmosphere_vertical_momentum")
     overrides = {name: getattr(args, name) for name in override_keys if getattr(args, name) is not None}
     if args.config:
@@ -1277,6 +1334,11 @@ def main(argv=None):
     else:
         settings = yaml.safe_load(Path(__file__).with_name("coupled_aquaplanet_1yr.yaml").read_text())
     config = CampaignConfig(**(settings | overrides)).validate()
+    if config.resident_coupled:
+        if not args.smoke_no_radiation or args.energy_trace:
+            parser.error("--resident-coupled supports --smoke-no-radiation without serial energy tracing")
+        if not (args.geography or args.island or args.restart):
+            parser.error("--resident-coupled requires coastal geography or --island")
     end = (
         config.days * DAY
         if args.stop_after_days is None
@@ -1290,10 +1352,10 @@ def main(argv=None):
         parser.error("stop time must be positive integer seconds within the campaign")
     end = int(end)
     if args.smoke_no_radiation and (
-        args.radiation_data is not None or (not args.preflight and end > DAY)
+        args.radiation_data is not None or (not (args.preflight or args.resume or args.restart) and end > DAY)
     ):
         parser.error(
-            "radiation-OFF smoke requires --stop-after-days <=1 and no --radiation-data"
+            "radiation-OFF smoke requires at most one simulated day and no --radiation-data"
         )
     output.mkdir(parents=True, exist_ok=True)
     execution = ExitStack()
@@ -1319,6 +1381,7 @@ def main(argv=None):
         raise
     air = sea = adapter = receiver = identity = ledger = averages = None
     energy_trace = None
+    resident_checkpoint = None
     accepted = False
     start = time.perf_counter()
     try:
@@ -1430,6 +1493,9 @@ def main(argv=None):
             if dev_restart:
                 check_grid(args.resume, grid_coordinates(adapter, air, receiver, sea), clock_attrs(adapter))
                 check_state_layout(payload, pack(adapter, air, receiver, sea, identity, {}))
+                if args.smoke_no_radiation and not args.restart and payload["air"]["radiation"]:
+                    logger.info("Explicit radiation-off replay: discarding the source restart radiation cache")
+                    payload["air"]["radiation"] = None
                 if bool(payload["air"]["radiation"]) != bool(air.radiation):
                     raise ValueError("incompatible restart radiation cache: radiation mode differs")
             saved_output = payload.pop("surface_output", None)
@@ -1448,7 +1514,7 @@ def main(argv=None):
                 requested_method = config.atmosphere_dynamics_integrator
                 switch_to_four_stages = saved_method == "ssprk3" and requested_method == "ssprk43"
                 expected_config = {"matched_shelf_momentum": False, "ice_ocean_drag": "midpoint", "average_hours": 6,
-                                   "atmosphere_vertical_momentum": "centered", "fixed_mesh_transport": False, "continuity_halo": False, "resident_atmosphere": False, **saved_config, "days": config.days,
+                                   "atmosphere_vertical_momentum": "centered", "fixed_mesh_transport": False, "continuity_halo": False, "resident_atmosphere": False, "resident_coupled": False, **saved_config, "days": config.days,
                                    "atmosphere_dynamics_integrator": requested_method}
                 if (expected_config != asdict(config) or
                         (saved_method != requested_method and not switch_to_four_stages)):
@@ -1510,6 +1576,8 @@ def main(argv=None):
                 for key, value in interface_vapor_totals(adapter.model.mesh.cell_area, correction).items():
                     ledger[key] += value
             logger.info("Resumed %s at day %.6f", args.resume, air.time_seconds / DAY)
+        if args.smoke_no_radiation and not args.preflight and end - air.time_seconds > DAY:
+            raise ValueError("radiation-OFF smoke supports at most one simulated day per segment")
         if args.restart and air.time_seconds == end:
             status_path = output / "status.json"
             status = json.loads(status_path.read_text()) if status_path.exists() else {}
@@ -1545,20 +1613,42 @@ def main(argv=None):
                                        substeps=args.energy_trace_substeps,
                                        ocean_stages=args.energy_trace_ocean_stages)
             logger.info("Opt-in energy trace enabled, extra diagnostics may be slow")
+        def start_workers(a, water):
+            from workflows.coupled.resident_run import resident_workers
+            static = geography
+            if static is None:
+                domain = receiver.H.model.ocean.domain
+                static = dict(land=receiver.land_surface.land.numpy(), depth_m=domain.depth[:, 0].numpy(),
+                              height_m=island_height(adapter.model.mesh).numpy())
+            local = replace(config, resident_coupled=False, threads=config.threads // 2)
+            return resident_workers(adapter, receiver, local, args.source, static,
+                                    pack(adapter, a, receiver, water, identity, {}))
+
+        def materialize(pool):
+            state = pool.gather()
+            a, water, _ = unpack(state, adapter, receiver, sea, None, verified_grid=True)
+            return a, water
+
+        def preflight_step(a, water):
+            if config.resident_coupled:
+                with start_workers(a, water) as pool:
+                    _, report, _ = pool.campaign_step(config.physics_dt)
+                    a, water = materialize(pool)
+                    return a, water, report
+            return advance(adapter, a, receiver, water, config.physics_dt, config)
+
         if args.preflight:
             logger.info(
                 "Advancing one complete coupled interval and replaying its restart"
             )
             save_restart(output / "preflight_restart.nc", adapter, air, receiver, sea, identity, ledger)
             with torch.no_grad():
-                a, s, r = advance(
-                    adapter, air, receiver, sea, config.physics_dt, config
-                )
+                a, s, r = preflight_step(air, sea)
                 ra, rs, _ = unpack(
                     read_checkpoint(output / "preflight_restart.nc"),
                     adapter, receiver, sea, identity,
                 )
-                b, t, u = advance(adapter, ra, receiver, rs, config.physics_dt, config)
+                b, t, u = preflight_step(ra, rs)
                 synchronize(device)
             left = pack(adapter, a, receiver, s, identity, ledger)
             right = pack(adapter, b, receiver, t, identity, ledger)
@@ -1605,6 +1695,14 @@ def main(argv=None):
         if not initial_restart.exists():
             save_restart(initial_restart, adapter, air, receiver, sea, identity, ledger, averages=averages)
             logger.info("Wrote initial restart at day %.6f", air.time_seconds / DAY)
+        pool = None
+        if config.resident_coupled:
+            resident_checkpoint = initial_restart
+            pool = execution.enter_context(start_workers(air, sea))
+            logger.info("Coupled interval uses two CPU partitions with %d threads per worker", config.threads // 2)
+            sst = sea_surface_temperature(sea) if period else None
+            currents = surface_currents(sea, receiver.H.model.ocean.domain) if period else None
+        seconds = air.time_seconds
         last_log = time.perf_counter()
         csv_path = output / "diagnostics.csv"
         with csv_path.open("a", newline="") as f, torch.no_grad():
@@ -1617,20 +1715,32 @@ def main(argv=None):
             if nc_last != air.time_seconds:
                 append_diagnostics(output / "diagnostics.nc", row, adapter, identity)
             tke_deferred_last_interval = ledger.get("tke_deferred_last_interval", False)
-            while air.time_seconds < end:
-                dt = min(config.physics_dt - air.time_seconds % config.physics_dt, end - air.time_seconds)
-                amounts = {}
-                candidate, water, report = advance(
-                    adapter, air, receiver, sea, dt, config, trace=energy_trace, surface_amounts=amounts
-                )
-                # An asynchronous CUDA failure must be observed before commit.
-                synchronize(device)
-                averages.accumulate(air.time_seconds, candidate.time_seconds, amounts,
-                                    sea_surface_temperature(sea) if period else None,
-                                    sea_surface_temperature(water) if period else None, emit_mean,
-                                    currents=(surface_currents(sea, receiver.H.model.ocean.domain),
-                                              surface_currents(water, receiver.H.model.ocean.domain)) if period else None)
-                air, sea = candidate, water
+            while seconds < end:
+                dt = min(config.physics_dt - seconds % config.physics_dt, end - seconds)
+                if pool is None:
+                    amounts = {}
+                    candidate, water, report = advance(
+                        adapter, air, receiver, sea, dt, config, trace=energy_trace, surface_amounts=amounts
+                    )
+                    synchronize(device)
+                    averages.accumulate(seconds, candidate.time_seconds, amounts,
+                                        sea_surface_temperature(sea) if period else None,
+                                        sea_surface_temperature(water) if period else None, emit_mean,
+                                        currents=(surface_currents(sea, receiver.H.model.ocean.domain),
+                                                  surface_currents(water, receiver.H.model.ocean.domain)) if period else None)
+                    air, sea = candidate, water
+                    seconds = air.time_seconds
+                else:
+                    stop, report, surface = pool.campaign_step(dt)
+                    amounts = {k: surface[k] for k in ("precipitation", "evaporation")}
+                    next_currents = {k: surface[k] for k in ("uos", "vos")} if period else None
+                    next_sst = surface.get("sst")
+                    averages.accumulate(seconds, stop, amounts, sst, next_sst, emit_mean,
+                                        currents=(currents, next_currents) if period else None)
+                    seconds, sst, currents = stop, next_sst, next_currents
+                    if (seconds in scheduled or seconds == end or seconds % (config.diagnostic_hours * 3600) == 0
+                            or seconds % (config.restart_days * DAY) == 0):
+                        air, sea = materialize(pool)
                 ledger["steps"] += 1
                 ledger["external"] += report["external"]
                 ledger["upstream"] += report["upstream"]
@@ -1642,7 +1752,6 @@ def main(argv=None):
                     ledger[k] = max(ledger[k], report[k])
                 for k in ("surface_residual", "air_residual", "radiation_residual"):
                     ledger[k] = max(ledger[k], report[k])
-                seconds = air.time_seconds
                 if report["ocean_carrier_subdivisions"]:
                     logger.warning("Day %.6f: subdivided %d ocean-ice dynamics steps for carrier outflow",
                                    seconds / DAY, report["ocean_carrier_subdivisions"])
@@ -1707,6 +1816,8 @@ def main(argv=None):
                         restarts / f"restart_{seconds:08d}.nc",
                         adapter, air, receiver, sea, identity, ledger, averages=averages,
                     )
+                    if pool is not None:
+                        resident_checkpoint = restarts / f"restart_{seconds:08d}.nc"
                     logger.info("Wrote restart at day %.6f", seconds / DAY)
                 if time.perf_counter() - last_log >= 30 or seconds == end:
                     logger.info(
@@ -1746,7 +1857,17 @@ def main(argv=None):
             status["status"],
             status["last_committed_seconds"],
         )
-        if accepted and identity is not None and ledger is not None:
+        if resident_checkpoint is not None:
+            from shutil import copyfile
+            from workflows.coupled.grid_io import atomic_path
+            try:
+                with atomic_path(output / "last_good_restart.nc") as path:
+                    copyfile(resident_checkpoint, path)
+                status["last_committed_seconds"] = int(resident_checkpoint.stem.split("_")[-1])
+                logger.info("Recovered completed resident checkpoint %s", resident_checkpoint)
+            except OSError as checkpoint_error:
+                status["checkpoint_error"] = str(checkpoint_error)
+        elif accepted and identity is not None and ledger is not None:
             try:
                 save_restart(
                     output / "last_good_restart.nc",

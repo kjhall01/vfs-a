@@ -30,12 +30,23 @@ def _ids(mask):
     return mask.nonzero().flatten()
 
 
-def _patch(global_mesh, cells_owned, edge_owned):
+def _patch(global_mesh, cells_owned, edge_owned, *, alignment=1):
     m = global_mesh
     ends = m.cellsOnEdge
     inside = cells_owned.clone()
     for _ in range(RINGS):
         inside[ends[inside[ends].any(1)].flatten()] = True
+    # An aligned horizontal extent keeps the CPU column kernels on their
+    # vectorized path at the end of a worker batch. Add actual adjacent cells.
+    extra = (-int(inside.sum())) % alignment
+    if extra:
+        left, right = ends.T
+        neighbors = torch.zeros_like(inside, dtype=torch.long)
+        neighbors.index_add_(0, left, inside[right].long())
+        neighbors.index_add_(0, right, inside[left].long())
+        candidates = _ids((neighbors > 0) & ~inside)
+        order = neighbors[candidates].argsort(descending=True, stable=True)
+        inside[candidates[order[:extra]]] = True
     cells = _ids(inside)
     edges = _ids(inside[ends].all(1))
     vertices = torch.unique(m.verticesOnEdge[edges])
@@ -89,6 +100,7 @@ class _Collective:
         self.boundary = boundary
         self.ghosts = _ids(~self.owned)
         self.buffers = buffers
+        self.levels = buffers[-1].shape[1]
 
     def all_owned(self, values):
         local = bool(values.reshape(len(self.owned), -1)[self.owned].all())
@@ -102,7 +114,7 @@ class _Collective:
         return max(local, self.peer.recv())
 
     def any_limited(self, beta):
-        levels = self.buffers[-1].shape[1]
+        levels = self.levels
         horizontal, vertical = beta.split(
             (len(self.edges) * levels, len(self.cells) * (levels - 1))
         )

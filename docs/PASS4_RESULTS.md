@@ -2128,3 +2128,8 @@ See the [repair and restart guide](../workflows/coupled/VAPOR_CORRECTION.md).
 ## Extending the Earth pilot through day 395
 
 A small float64 CPU campaign resumed with the source identity from PR #124 and a horizon extended from 30 to 395 days. At equal elapsed time its prognostics, physics memory and cumulative ledger were bitwise equal to an uninterrupted control. The resume tests rejected a shorter horizon and a change to the atmospheric timestep. Two coupled steps with prescribed radiation crossed January 1 of the second model year. The upstream orbital phase at day 395 matched day 30. These are short restart and calendar checks.
+
+## Geographic decomposition of the coupled campaign
+
+The experimental CPU mode, day-145 serial comparisons and restart validation
+are documented in [Coupled intervals on two resident CPU workers](RESIDENT_COUPLED.md).

@@ -119,11 +119,12 @@ def tile_fluxes(raw, tiles, vd, coupled):
     }
 
 
-def fund_column_evaporation(physics, vd, surf, sfc, coupled, tiles, dt, raw):
+def fund_column_evaporation(physics, vd, surf, sfc, coupled, tiles, dt, raw, *, partition=None):
     """Re-solve the implicit air humidity increment at a binding water supply."""
     limit = tiles.supply / dt
     limited = tiles.land & (coupled["flux_q"] > limit)
-    if limited.any():
+    any_limited = partition.any_cells(limited) if partition else limited.any()
+    if any_limited:
         sfc = dict(sfc)
         sfc["flux_q"] = torch.where(limited, limit, sfc["flux_q"])
         for key in ("dedq_atm", "dedq_surf", "dedt_surf"):
@@ -135,7 +136,7 @@ def fund_column_evaporation(physics, vd, surf, sfc, coupled, tiles, dt, raw):
     return coupled, raw
 
 
-def fund_ice_sublimation(physics, vd, surf, sfc, coupled, tiles, dt, raw):
+def fund_ice_sublimation(physics, vd, surf, sfc, coupled, tiles, dt, raw, *, partition=None):
     """Constrain each ice tile's integrated vapor loss in the shared humidity solve.
 
     The supply is frozen mass per cell area at interval start. Snow diagnosed
@@ -151,7 +152,7 @@ def fund_ice_sublimation(physics, vd, surf, sfc, coupled, tiles, dt, raw):
         return dt * (fraction * (q0 + dq * coupled["delta_q"][:, None]))
 
     binding = demand() > stock
-    if not binding.any():
+    if not (partition.any_cells(binding) if partition else binding.any()):
         return coupled, raw, {}
     limited = binding
     rate = stock / torch.where(fraction > 0, fraction, 1.) / dt
@@ -168,7 +169,7 @@ def fund_ice_sublimation(physics, vd, surf, sfc, coupled, tiles, dt, raw):
         coupled = physics.couple(vd, sfc, surf, update_ocean=False)
         requested = demand()
         binding = (requested > stock) & ~limited
-        if not binding.any():
+        if not (partition.any_cells(binding) if partition else binding.any()):
             break
         limited = limited | binding
     return coupled, raw, dict(ice_sublimation_limited=limited,
