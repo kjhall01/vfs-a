@@ -461,11 +461,14 @@ class OceanIce:
         wind = dt * (p0.wind_power / 6 + p1.wind_power / 6 + 2 * p2.wind_power / 3)
         return end, wind
 
-    def drag_step(self, state, dt):
+    def drag_step(self, state, dt, *, velocities_only=False):
         from vfs.ice.ice_drag import edge_drag, midpoint_drag
 
         if partition := getattr(self, "partition", None):
-            partition.sync_drag(state)
+            if velocities_only:
+                partition.sync_drag_velocities(state)
+            else:
+                partition.sync_drag(state)
 
         if not math.isfinite(dt) or dt <= 0:
             raise ValueError("positive finite dt required")

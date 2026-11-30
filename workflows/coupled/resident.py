@@ -190,6 +190,17 @@ class CoupledPartition:
             raise CarrierOutflowError(error or "carrier outflow on another partition")
         return result
 
+    def sync_drag_velocities(self, state):
+        # The tangent reconstruction reads neighboring edge slips. Exchange both
+        # surface velocities together, leaving all interior ocean levels local.
+        rows = self.rows["edge"]
+        water = state.ocean.ocean.u_e[:, :1]
+        ice = state.ice.velocity
+        outgoing = torch.cat((water[rows.send], ice[rows.send]), dim=1)
+        incoming = self.exchange.select(outgoing, rows.send_ids, rows.ghost_ids, self.counts["edge"])
+        water.index_copy_(0, rows.ghosts, incoming[:, :1])
+        ice.index_copy_(0, rows.ghosts, incoming[:, 1:])
+
     def sync_drag(self, state):
         self.sync_ocean(state.ocean)
         self.sync("cell", state.ice.area)

@@ -19,3 +19,5 @@ The first 1,200 seconds from the 4,096-cell day-145 restart used 600-second ocea
 | 32 | 0.528 | 1.247 |
 
 The maximum moves to edge 2733 in all four subcycled runs. The original edge remains sensitive to the momentum substep. This replay covers one interval.
+
+Resident workers exchange the full drag state on the first and last substeps. During the interior substeps, a single packed halo exchange updates just the ice and surface-ocean edge velocities. Neighboring edge slip supplies the tangential speed in quadratic drag. Holding the halo velocities stale would change that force. TKE accumulates on owned cells and the final exchange refreshes it before the last drag deposit and surface energy solve.

@@ -185,7 +185,7 @@ class OceanIceReceiver:
         dw, di = jw / safe(M1), ji / safe(N1)
         stress_ke = torch.zeros_like(jw)
         coupled = candidate.coupled
-        for _ in range(steps):
+        for step in range(steps):
             stress_ke = stress_ke + ((uw + 0.5 * dw) * jw + (ui + 0.5 * di) * ji)
             uw1 = uw + dw
             ui1 = torch.where(N1 > 0, ui + di, 0.0)
@@ -193,7 +193,12 @@ class OceanIceReceiver:
             coupled = replace(coupled, ice=replace(ice1, velocity=ui1),
                               ocean=replace(coupled.ocean, ocean=trial))
             if self.ice_stress_substeps:
-                coupled, _ = self.snow.coupled.drag_step(coupled, exchange.dt / steps)
+                # The first exchange establishes post-mass geometry. TKE is
+                # accumulated locally and does not feed drag. Refresh it and
+                # the full state on the last step for the surface energy solve.
+                coupled, _ = self.snow.coupled.drag_step(
+                    coupled, exchange.dt / steps, velocities_only=0 < step < steps - 1
+                )
                 uw1, ui1 = coupled.ocean.ocean.u_e[:, :1], coupled.ice.velocity
             uw, ui = uw1, ui1
         candidate = replace(candidate, coupled=coupled)

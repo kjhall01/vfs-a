@@ -10,7 +10,7 @@ from workflows.coupled import campaign
 from workflows.coupled.resident_run import resident_workers
 
 
-@pytest.mark.parametrize(("workers", "halo", "substeps"), [(2, 2, 0), (4, 5, 0), (8, 5, 0), (2, 2, 4)])
+@pytest.mark.parametrize(("workers", "halo", "substeps"), [(2, 2, 0), (4, 5, 0), (8, 5, 0), (2, 2, 32)])
 @torch.no_grad()
 def test_coastal_workers_continue_through_ale(config, source, workers, halo, substeps):
     cfg = replace(config, coupled_workers=workers, halo=halo, ice_stress_substeps=substeps, cells=128, threads=1, shelf_redi=True, partial_cell_layers=True,
