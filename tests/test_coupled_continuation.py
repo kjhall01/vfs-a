@@ -16,6 +16,23 @@ from test_pyam21_workflow import same_tree
 from workflows.coupled.surface_output import SurfaceAverages
 
 
+def test_restart_selects_and_retains_full_column_upwind(source, config, tmp_path):
+    path, run = tmp_path / "config.yaml", tmp_path / "run"
+    settings = asdict(config)
+    settings.pop("atmosphere_vertical_momentum")  # YAML created before the option existed.
+    path.write_text(yaml.safe_dump(settings))
+    assert c.main(["--config", str(path), "--source", str(source), "--output", str(run),
+                   "--smoke-no-radiation", "--stop-after-days", str(60 / c.DAY)]) == 0
+    assert json.loads((run / "configuration.json").read_text())["atmosphere_vertical_momentum"] == "centered"
+    # Explicit CLI beats the old YAML, then plain --restart retains the new setting.
+    assert c.main(["--restart", "--output", str(run), "--config", str(path),
+                   "--atmosphere-vertical-momentum", "upwind", "--stop-after-days", str(120 / c.DAY)]) == 0
+    assert c.main(["--restart", "--output", str(run), "--stop-after-days", str(180 / c.DAY)]) == 0
+    manifest = json.loads((run / "manifest.json").read_text())
+    assert manifest["configuration"]["atmosphere_vertical_momentum"] == "upwind"
+    assert c.read_checkpoint(run / "restarts/restart_00000180.nc")["air"]["time_seconds"] == 180
+
+
 def test_rates_and_linear_sst_across_unaligned_windows():
     averages = SurfaceAverages(6, 0)
     records = []

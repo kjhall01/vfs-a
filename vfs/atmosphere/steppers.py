@@ -24,13 +24,15 @@ def _check(stepper, dynamics):
 
 @dataclass(frozen=True, eq=False)
 class BoundedSSPRK3:
-    """Existing bounded Euler-ledger SSPRK3, with intrinsic heat release."""
+    """Bounded moist SSPRK3 with centered or donor-cell vertical momentum flux."""
+
+    vertical_momentum: str = field(default="centered", kw_only=True)
 
     _dynamics: object = field(default=None, init=False, repr=False)
     _implementation: object = field(default=None, init=False, repr=False)
 
     def _bind(self, dynamics):
-        _bind_once(self, dynamics, BoundedGibbs(dynamics))
+        _bind_once(self, dynamics, BoundedGibbs(dynamics, vertical_momentum=self.vertical_momentum))
 
     @property
     def transport(self):

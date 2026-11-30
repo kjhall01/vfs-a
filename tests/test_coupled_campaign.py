@@ -93,14 +93,17 @@ def test_radiation_off_needs_only_bomex_namelist(source, config):
 
 
 @pytest.mark.parametrize("air_method", ["ssprk3", "ssprk43"])
-def test_opt_in_ssprk43_survives_thermal_ice_coupled_interval(source, config, air_method):
+@pytest.mark.parametrize("vertical_momentum", ["centered", "upwind"])
+def test_opt_in_ssprk43_survives_thermal_ice_coupled_interval(source, config, air_method, vertical_momentum):
     # Full campaign path: ThermalSnowOceanIce must forward the selected
     # integrator to the moving snow/ocean/ice dynamics, without rejecting it
     # as an independent surface forcing option.
-    candidate = replace(config, ocean_dynamics_integrator="ssprk43", atmosphere_dynamics_integrator=air_method)
+    candidate = replace(config, ocean_dynamics_integrator="ssprk43", atmosphere_dynamics_integrator=air_method,
+                        atmosphere_vertical_momentum=vertical_momentum)
     assert candidate.validate() == candidate
     with patch("workflows.pyam21.radiation.build_radiation", side_effect=synthetic):
         adapter, air, receiver, sea = c.build(candidate, source, Path("synthetic"))
+    assert adapter.model.transport.vertical_momentum == vertical_momentum
     with torch.no_grad():
         final_air, final_sea, report = c.advance(
             adapter, air, receiver, sea, candidate.physics_dt, candidate
@@ -406,7 +409,7 @@ def test_coupled_restart_including_cached_radiation(source, config, tmp_path, na
 
 
 def test_extend_campaign_horizon_with_original_manifest(source, config, tmp_path):
-    from workflows.coupled.restart_compat import NATIVE_VAPOR_VERIFIER, PRE_CLOUD_ADAPTER_SHA, VERIFIER, PRE_DRAG_HASHES, pre_shelf_sources, pre_output_sources
+    from workflows.coupled.restart_compat import NATIVE_VAPOR_VERIFIER, PRE_CLOUD_ADAPTER_SHA, VERIFIER, PRE_DRAG_HASHES, PRE_UPWIND_HASHES, pre_shelf_sources, pre_output_sources
 
     path = tmp_path / "config.yaml"
     args = ["--source", str(source), "--config", str(path), "--smoke-no-radiation"]
@@ -414,7 +417,8 @@ def test_extend_campaign_horizon_with_original_manifest(source, config, tmp_path
     new = tmp_path / "continued"
     control = tmp_path / "control"
     path.write_text(yaml.safe_dump(c.asdict(replace(config, days=30))))
-    previous_sources = pre_shelf_sources({**pre_output_sources(c.source_hashes()), **PRE_DRAG_HASHES})
+    parent_sources = {**c.source_hashes(), **PRE_UPWIND_HASHES}
+    previous_sources = pre_shelf_sources({**pre_output_sources(parent_sources), **PRE_DRAG_HASHES})
     previous_sources["workflows/pyam21/adapter.py"] = PRE_CLOUD_ADAPTER_SHA
     previous_sources[VERIFIER] = NATIVE_VAPOR_VERIFIER
     previous_sources["workflows/coupled/campaign.py"] = "200c9497dab13b00f3e7f33e5faf19fcbd30fa611a3912d0630d7c0c303dab9d"
@@ -428,6 +432,7 @@ def test_extend_campaign_horizon_with_original_manifest(source, config, tmp_path
             del fields["matched_shelf_momentum"]
             del fields["ice_ocean_drag"]
             del fields["average_hours"]
+            del fields["atmosphere_vertical_momentum"]
         return fields
 
     with patch.object(c, "source_hashes", return_value=previous_sources), patch.object(c, "asdict", pilot_asdict):
@@ -458,6 +463,7 @@ def test_extend_campaign_horizon_with_original_manifest(source, config, tmp_path
     changes = [
         {"days": 29}, {"days": 395, "atmosphere_dt": 12},
         {"days": 395, "ice_ocean_drag": "native_edge"},
+        {"days": 395, "atmosphere_vertical_momentum": "upwind"},
     ]
     for index, change in enumerate(changes):
         path.write_text(yaml.safe_dump(c.asdict(replace(config, **change))))

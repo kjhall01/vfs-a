@@ -7,6 +7,7 @@ from pyam21.constants import GRAV
 from pyam21.namelist import read_namelist
 from pyam21.sat_vapor_pres import get_sat_vapor_pres
 from vfs import (
+    BoundedSSPRK3,
     MoistAtmosphere,
     VoronoiMesh,
     CharneyPhillipsColumn,
@@ -61,6 +62,7 @@ def example(
     cells=32,
     levels=24,
     top_pressure_pa=1000.0,
+    vertical_momentum="centered",
     aquaplanet=False,
     energy_mode="conservative",
     radiation_data=None,
@@ -117,7 +119,8 @@ def example(
         surface_height_m = surface_height_m(mesh)
     phi_s = 0.0 if surface_height_m is None else GRAV * torch.as_tensor(surface_height_m, dtype=torch.float64)
     column = CharneyPhillipsColumn(levels, A, B, phi_s=phi_s, phi_full_mode="direct_u_gl2_adjoint")
-    model = MoistAtmosphere(mesh, column).to(dtype=torch.float64)
+    stepper = BoundedSSPRK3(vertical_momentum=vertical_momentum)
+    model = MoistAtmosphere(mesh, column, stepper=stepper).to(dtype=torch.float64)
     # Explicit workflow configuration BEFORE any prognostic state exists. The
     # native dynamics and every mass/energy diagnostic use this same parameter.
     model.dynamics.kernel.gravity = GRAV

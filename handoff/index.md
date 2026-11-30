@@ -1,5 +1,7 @@
 # Current package documentation
 
+The [vertical momentum option](../workflows/coupled/CAMPAIGN.md#vertical-transport-of-atmospheric-momentum) enables full-column donor-cell transport with local heat recovery in the coupled atmosphere.
+
 Use the [coupled restart and surface-output guide](../workflows/coupled/CAMPAIGN.md#outputs-and-restarting) to continue in place, change input paths or configure precipitation, evaporation and SST averages.
 
 The [coupled Earth setup](../workflows/coupled/EARTH_SHELF.md#run-the-coupled-shelf-and-native-edge-ice-drag-together) uses `workflows/coupled/campaign.py` with the 395-day YAML preset and explicit mesh, geography, PyAM21 and radiation arguments.

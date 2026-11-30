@@ -18,6 +18,32 @@ radiation-off full-ocean run completes two days at the requested timesteps.
 This does not establish year-long or real-radiation stability. See the
 [debugging evidence and remaining limits](../../verification/atmosphere/pyam21/campaign/momentum-map/README.md).
 
+## Vertical transport of atmospheric momentum
+
+Set `atmosphere_vertical_momentum: upwind` in the campaign YAML for first-order
+donor-cell vertical transport of horizontal wind across every interior
+atmospheric interface. Older configurations and all shipped presets use
+`centered`. The CLI overrides the config for either atmospheric RK integrator.
+For example, from this checkout, continue an existing NetCDF run with
+
+```bash
+python workflows/coupled/campaign.py --output "$RUN_DIR" --restart --atmosphere-vertical-momentum upwind
+```
+
+Use the path to the existing run as `RUN_DIR`. The campaign writes the selected
+scheme to `configuration.json`, the manifest and the startup log. Later plain
+`--restart` calls recover it. An explicit `--config` on restart selects that
+file's settings.
+
+The upwind term transfers equal and opposite native edge momentum between
+adjacent layers. At an interface with mass flow $F$ in kg/s and wind jump
+$\Delta u$ in m/s, its additional kinetic energy loss is
+$|F|(\Delta u)^2/2$ watts. The bounded moist stage returns this heat to the two
+neighboring columns at that same interface through their entropy contents and
+the Hamiltonian energy gradient. The additional tendency conserves total energy
+and produces entropy. The explicit RK update retains a finite-timestep energy
+residual. See the [day-100 replay](../../docs/PASS4_RESULTS.md#full-column-atmospheric-upwinding).
+
 ## Install and preflight
 
 From the repository root, using the same Python environment for every command:

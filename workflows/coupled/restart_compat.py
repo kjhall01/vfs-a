@@ -163,6 +163,19 @@ PRE_OUTPUT_HASHES = {
 }
 
 
+# The explicit historical-manifest route accepts the previous centered default.
+# Ordinary NetCDF restarts may select upwind after validating the native grid.
+UPWIND_MOMENTUM_TARGET = "1a2dca3beddb03f28f7f5e6f537410fb48143c45ccc8bdb218fb88ebed439e59"
+PRE_UPWIND_HASHES = {
+    "vfs/atmosphere/bounded_moist.py": "4b078d2d2a939b73b70f3e87a67e163fddaa53c35ddbbacc468a0a29b5a5fe76",
+    "vfs/atmosphere/steppers.py": "d9b6708b5e3e0caca4adb8e05b7bdf3cf8eab97abdb5ef461e1f616e7929214c",
+    "workflows/coupled/campaign.py": "1f9477c26ab82014b030317d9ab277007233ec35da912d415b0cf91ef16a0806",
+    "workflows/coupled/restart_compat.py": "730e0d322dac32744a6765de22d012c3a034820232ef11751d54b8df3e16c3de",
+    "workflows/pyam21/adapter.py": "72b123a75bf66f8bc6e6df61f730396ed74f77f1ecabcd54a636a0bb5ba57864",
+    "workflows/pyam21/setup.py": "898aa4ad88443519295bf74517c4ddb9fa8621c639aff0db35320701121f576d"
+}
+
+
 def pre_output_sources(current):
     parent = current.copy()
     for name in ("workflows/coupled/continuation.py", "workflows/coupled/surface_output.py"):
@@ -266,6 +279,11 @@ def verify_compatible_source_delta(old_hashes, current_hashes):
     if verifier not in current_hashes:
         raise ValueError("missing compatible restart verifier in current source manifest")
     target = _without_verifier_digest(current_hashes)
+    if target == UPWIND_MOMENTUM_TARGET:
+        parent = {**current_hashes, **PRE_UPWIND_HASHES}
+        if _without_verifier_digest(parent) != CAMPAIGN_CLI_TARGET:
+            raise ValueError("vertical momentum restart parent differs from the audited revision")
+        return verify_compatible_source_delta(old_hashes, parent)
     if target == CAMPAIGN_CLI_TARGET:
         parent = {**current_hashes, **PRE_CLI_HASHES}
         if _without_verifier_digest(parent) != SURFACE_OUTPUT_TARGET:
