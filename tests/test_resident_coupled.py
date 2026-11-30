@@ -10,9 +10,10 @@ from workflows.coupled import campaign
 from workflows.coupled.resident_run import resident_workers
 
 
+@pytest.mark.parametrize("workers", [2, 4, 8])
 @torch.no_grad()
-def test_coastal_workers_continue_through_ale(config, source):
-    cfg = replace(config, cells=128, threads=1, shelf_redi=True, partial_cell_layers=True,
+def test_coastal_workers_continue_through_ale(config, source, workers):
+    cfg = replace(config, coupled_workers=workers, cells=128, threads=1, shelf_redi=True, partial_cell_layers=True,
                   matched_shelf_momentum=True, ice_ocean_drag="native_edge", ale_dt=120)
     adapter, air, receiver, sea = campaign.build(cfg, source, None, island=True, smoke_no_radiation=True)
     mesh = adapter.model.mesh
@@ -51,3 +52,13 @@ def test_coastal_workers_continue_through_ale(config, source):
                 else:
                     assert a == b
             compare(expected, actual)
+
+
+def test_worker_budget(config):
+    cfg = replace(config, resident_coupled=True, coupled_workers=4, threads=8,
+                  ice_ocean_drag="native_edge", shelf_redi=True, partial_cell_layers=True)
+    assert cfg.validate().coupled_workers == 4
+    with pytest.raises(ValueError, match="divisible by coupled_workers"):
+        replace(cfg, threads=6).validate()
+    with pytest.raises(ValueError, match="coupled_workers must be"):
+        replace(cfg, coupled_workers=3).validate()

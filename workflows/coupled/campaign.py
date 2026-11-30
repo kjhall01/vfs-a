@@ -142,6 +142,7 @@ class CampaignConfig:
     threads: int = 1
     compile: bool = False
     resident_coupled: bool = False
+    coupled_workers: int = 2
     resident_atmosphere: bool = False
     continuity_halo: bool = False
     fixed_mesh_transport: bool = False
@@ -198,11 +199,13 @@ class CampaignConfig:
             raise ValueError("average_hours must express a nonnegative whole number of seconds")
         if self.matched_shelf_momentum and not (self.shelf_redi and self.partial_cell_layers):
             raise ValueError("matched_shelf_momentum requires partial_cell_layers and shelf_redi")
+        if type(self.coupled_workers) is not int or self.coupled_workers not in (2, 4, 8):
+            raise ValueError("coupled_workers must be 2, 4, or 8")
         if self.resident_coupled:
             if self.dtype != "float64":
                 raise ValueError("resident_coupled requires float64 native geometry")
-            if torch.device(self.device).type != "cpu" or self.threads < 2 or self.threads % 2:
-                raise ValueError("resident_coupled requires an even total CPU thread count of at least two")
+            if torch.device(self.device).type != "cpu" or self.threads < self.coupled_workers or self.threads % self.coupled_workers:
+                raise ValueError("resident_coupled requires a total CPU thread count divisible by coupled_workers")
             if self.resident_atmosphere or self.continuity_halo or self.overlap_dynamics:
                 raise ValueError("resident_coupled owns atmosphere and ocean execution on each worker")
             if self.ale_remap and not self.partial_cell_layers:
@@ -1263,7 +1266,9 @@ def main(argv=None):
     parser.add_argument("--overlap-dynamics", action=argparse.BooleanOptionalAction, default=None,
                         help="Run CPU atmosphere and ocean dynamics concurrently before surface exchange")
     parser.add_argument("--resident-coupled", action=argparse.BooleanOptionalAction, default=None,
-                        help="Advance the complete radiation-off coastal interval on two persistent CPU workers")
+                        help="Advance the complete radiation-off coastal interval on persistent CPU workers")
+    parser.add_argument("--coupled-workers", type=int, choices=(2, 4, 8),
+                        help="number of geographic workers with --resident-coupled (default 2); --threads is the total")
     parser.add_argument("--resident-atmosphere", action=argparse.BooleanOptionalAction, default=None,
                         help="Advance full atmospheric dycore steps on two persistent CPU workers")
     parser.add_argument("--continuity-halo", action=argparse.BooleanOptionalAction, default=None,
@@ -1324,7 +1329,7 @@ def main(argv=None):
         parser.error("--resume-compatible-manifest requires --resume")
     if args.preflight and args.energy_trace:
         parser.error("--energy-trace does not support --preflight")
-    override_keys = ("device", "dtype", "threads", "compile", "resident_coupled", "resident_atmosphere", "continuity_halo", "fixed_mesh_transport", "overlap_dynamics", "average_hours",
+    override_keys = ("device", "dtype", "threads", "compile", "resident_coupled", "coupled_workers", "resident_atmosphere", "continuity_halo", "fixed_mesh_transport", "overlap_dynamics", "average_hours",
                      "atmosphere_vertical_momentum")
     overrides = {name: getattr(args, name) for name in override_keys if getattr(args, name) is not None}
     if args.config:
@@ -1334,6 +1339,8 @@ def main(argv=None):
     else:
         settings = yaml.safe_load(Path(__file__).with_name("coupled_aquaplanet_1yr.yaml").read_text())
     config = CampaignConfig(**(settings | overrides)).validate()
+    if args.coupled_workers is not None and not config.resident_coupled:
+        parser.error("--coupled-workers requires --resident-coupled or resident_coupled: true in the config")
     if config.resident_coupled:
         if not args.smoke_no_radiation or args.energy_trace:
             parser.error("--resident-coupled supports --smoke-no-radiation without serial energy tracing")
@@ -1514,7 +1521,7 @@ def main(argv=None):
                 requested_method = config.atmosphere_dynamics_integrator
                 switch_to_four_stages = saved_method == "ssprk3" and requested_method == "ssprk43"
                 expected_config = {"matched_shelf_momentum": False, "ice_ocean_drag": "midpoint", "average_hours": 6,
-                                   "atmosphere_vertical_momentum": "centered", "fixed_mesh_transport": False, "continuity_halo": False, "resident_atmosphere": False, "resident_coupled": False, **saved_config, "days": config.days,
+                                   "atmosphere_vertical_momentum": "centered", "fixed_mesh_transport": False, "continuity_halo": False, "resident_atmosphere": False, "resident_coupled": False, "coupled_workers": 2, **saved_config, "days": config.days,
                                    "atmosphere_dynamics_integrator": requested_method}
                 if (expected_config != asdict(config) or
                         (saved_method != requested_method and not switch_to_four_stages)):
@@ -1620,7 +1627,7 @@ def main(argv=None):
                 domain = receiver.H.model.ocean.domain
                 static = dict(land=receiver.land_surface.land.numpy(), depth_m=domain.depth[:, 0].numpy(),
                               height_m=island_height(adapter.model.mesh).numpy())
-            local = replace(config, resident_coupled=False, threads=config.threads // 2)
+            local = replace(config, resident_coupled=False, threads=config.threads // config.coupled_workers)
             return resident_workers(adapter, receiver, local, args.source, static,
                                     pack(adapter, a, receiver, water, identity, {}))
 
@@ -1699,7 +1706,8 @@ def main(argv=None):
         if config.resident_coupled:
             resident_checkpoint = initial_restart
             pool = execution.enter_context(start_workers(air, sea))
-            logger.info("Coupled interval uses two CPU partitions with %d threads per worker", config.threads // 2)
+            logger.info("Coupled interval CPU partitions: %d, threads per worker: %d",
+                        config.coupled_workers, config.threads // config.coupled_workers)
             sst = sea_surface_temperature(sea) if period else None
             currents = surface_currents(sea, receiver.H.model.ocean.domain) if period else None
         seconds = air.time_seconds

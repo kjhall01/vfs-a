@@ -1,6 +1,25 @@
-# Coupled intervals on two resident CPU workers
+# Coupled intervals on resident CPU workers
 
-On the experimental branch, the campaign option `--resident-coupled --threads 8` starts two Python processes with four PyTorch threads each. Both advance their geographic subdomains through atmospheric dynamics, ocean and ice dynamics, mixing, GM/Redi, eddy dissipation, PyAM2.1 column physics, land, runoff, surface exchange and scheduled ALE. The configuration equivalents are `resident_coupled: true` and `threads: 8`. This path currently supports CPU float64, coastal land and ocean on each patch, native-edge ice drag, and radiation-off physics. GM/Redi uses the shelf operator and ALE uses the partial-cell projection in this mode.
+On the experimental branch, the campaign option `--resident-coupled --threads 8` starts two Python processes with four PyTorch threads each. Each worker advances its geographic subdomain through atmospheric dynamics, ocean and ice dynamics, mixing, GM/Redi, eddy dissipation, PyAM2.1 column physics, land, runoff, surface exchange and scheduled ALE. The configuration equivalents are `resident_coupled: true` and `threads: 8`. This path currently supports CPU float64, coastal land and ocean on each patch, native-edge ice drag, and radiation-off physics. GM/Redi uses the shelf operator and ALE uses the partial-cell projection in this mode.
+
+## Choose a local layout
+
+The campaign accepts `--resident-coupled --coupled-workers 4 --threads 8`. The thread count is the total across workers. With these flags each of four processes uses two threads. The worker count defaults to two when resident execution is enabled. The total must be divisible by the worker count. Every patch, including its halo, must contain land and water. The workers use Python's spawn start method.
+
+| Geographic processes | Threads per process | Campaign options |
+| ---: | ---: | --- |
+| 2 | 4 | `--coupled-workers 2 --threads 8` |
+| 4 | 2 | `--coupled-workers 4 --threads 8` |
+| 8 | 1 | `--coupled-workers 8 --threads 8` |
+
+The equivalent campaign configuration for the middle row is
+
+```yaml
+resident_coupled: true
+coupled_workers: 4
+threads: 8
+overlap_dynamics: false
+```
 
 ## Run from the day-145 checkpoint
 
@@ -34,7 +53,24 @@ Workers exchange boundary rows after atmospheric Euler stages, during ocean and 
 
 The parent receives the interval ledger and owned surface fields for averaging. It gathers full native fields when diagnostics, a snapshot, or a restart is due. The physical state stays resident between intervals. Event counts use owned cells, edges or flux rows. The global energy, water and salt inventories at output use the campaign's native reductions on the gathered state.
 
-## Reproduce the throughput and numerical comparison
+## Compare layouts using one local checkpoint
+
+From the checkout, in your VFS environment, set `PYAM21`, `MESH`, and `CHECKPOINT` as above. Each profiler invocation starts from the supplied NetCDF file, warms the workers and serial control, then compares against a serial run with the same total thread budget. It prints mean seconds per interval, simulated years per day and speedup. Verification gathers are outside the timer. The profiler uses radiation-off column physics and writes no campaign output. On a Mac, start with the CPU eager path below. Remove `--no-compile` to use the preset's compilation setting for a separate comparison.
+
+```bash
+export OMP_WAIT_POLICY=PASSIVE
+for workers in 2 4 8; do
+  python -m tools.profile_resident_coupled \
+    --config workflows/coupled/earth_shelf_4096_395d_native_drag.yaml \
+    --source "$PYAM21" --mesh "$MESH" --restart "$CHECKPOINT" \
+    --atmosphere-vertical-momentum upwind --no-compile \
+    --coupled-workers "$workers" --total-threads 8 --intervals 4 || break
+done
+```
+
+Use `--exact` to stop at the first differing tensor or inventory. In the earlier compiled eight-worker Linux replay, one ALE event differed from the serial result by up to 5.53e-10 K in ocean temperature. Without `--exact` field, inventory and ledger differences are printed after every interval. Linux CPU tests cover the spawn implementation. Mac performance and numerical agreement require a local measurement.
+
+## Reproduce the original two-worker comparison
 
 ```bash
 OMP_WAIT_POLICY=PASSIVE python -m tools.profile_resident_coupled \
@@ -43,7 +79,7 @@ OMP_WAIT_POLICY=PASSIVE python -m tools.profile_resident_coupled \
   --restart "$CHECKPOINT" --source "$PYAM21" --threads 4 --intervals 4 --exact
 ```
 
-In the **profiler**, `--threads` is the number **per worker**. It warms each layout from the same initial state, times consecutive coupled intervals, then compares both serial controls with the assembled solution after each interval. Full verification gathers, inventories and file writes are outside the timer. `--exact` checks checkpoint fields, precipitation, evaporation, the surface exchange and the global inventories. Interval ledger differences are printed separately. `--snapshots DIR` writes the distributed trajectory to native NetCDF files. `--worker-only` runs the two workers without the serial controls.
+In the **profiler**, `--threads` is the number **per worker**. It warms each layout from the same initial state, times consecutive coupled intervals, then compares both serial controls with the assembled solution after each interval. Full verification gathers, inventories and file writes are outside the timer. `--exact` checks checkpoint fields, precipitation, evaporation, the surface exchange and the global inventories. Interval ledger differences are printed separately. `--snapshots DIR` writes the distributed trajectory to native NetCDF files. `--worker-only` times the workers after warmup with serial comparisons disabled.
 
 ## Day-145 results
 

@@ -1,15 +1,13 @@
-"""Experimental CPU replay of a coupled coastal restart on two resident subdomains."""
+"""Experimental CPU replay of a coupled coastal restart on resident CPU subdomains."""
 from dataclasses import dataclass
 from functools import cached_property
-from math import prod
 
 import torch
 
 from vfs.ocean.transport import CarrierOutflowError
 from vfs.ocean.stratified.remap import ThermalProjectionInfeasible
-from workflows.coupled.partition_routes import _exchange
 from workflows.pyam21.dynamics import dynamics_fields
-from workflows.pyam21.resident import _Collective, _ids, _patch, FIELDS
+from workflows.pyam21.resident import _ids, _patch, FIELDS
 
 
 @dataclass
@@ -23,14 +21,34 @@ class Rows:
     def ghosts(self):
         return _ids(~self.owned)
 
+    @cached_property
+    def send_ids(self):
+        return self.ids[self.send]
 
-def coupled_patches(adapter, catchment):
+    @cached_property
+    def ghost_ids(self):
+        return self.ids[self.ghosts]
+
+
+def coupled_patches(adapter, catchment, workers):
     mesh = adapter.model.mesh
-    owners = torch.ones(mesh.nCells, dtype=torch.long)
-    owners[mesh.cell_xyz[:, 2].argsort()[: mesh.nCells // 2]] = 0
+    if workers not in (2, 4, 8) or workers > mesh.nCells:
+        raise ValueError("choose 2, 4, or 8 workers, with at least one cell per worker")
+    # Bisect by latitude, then along perpendicular equatorial axes.
+    groups = [torch.arange(mesh.nCells)]
+    for axis in (2, 0, 1)[:workers.bit_length() - 1]:
+        halves = []
+        for group in groups:
+            ordered = group[mesh.cell_xyz[group, axis].argsort(stable=True)]
+            midpoint = len(ordered) // 2
+            halves.extend((ordered[:midpoint], ordered[midpoint:]))
+        groups = halves
+    owners = torch.empty(mesh.nCells, dtype=torch.long)
+    for rank, group in enumerate(groups):
+        owners[group] = rank
     patches = []
     layouts = []
-    for rank in range(2):
+    for rank in range(workers):
         patch, cells, edges, co, eo = _patch(mesh, owners == rank, owners[mesh.cellsOnEdge[:, 0]] == rank, alignment=32)
         # Preserve the full-grid reconstructions, even at the artificial outer rim.
         # Missing contributors have zero weights, never a spurious edge-zero impulse.
@@ -54,13 +72,18 @@ def coupled_patches(adapter, catchment):
         layouts.append(dict(cell=(cells, co), edge=(edges, eo),
                             land=(land_rows, co[land[cells]]), wet=(wet_rows, co[~land[cells]])))
         patches.append(patch)
+    needed = {}
+    for key in layouts[0]:
+        ghosts = []
+        for layout in layouts:
+            ids, owned = layout[key]
+            ghosts.append(ids[~owned])
+        needed[key] = torch.cat(ghosts).unique()
     parts = []
-    for rank in range(2):
-        rows = {}
-        for key, (ids, owned) in layouts[rank].items():
-            others, owner = layouts[1-rank][key]
-            rows[key] = Rows(ids, owned, _ids(torch.isin(ids, others[~owner])))
-        parts.append((patches[rank], rows))
+    for patch, layout in zip(patches, layouts):
+        rows = {key: Rows(ids, owned, _ids(owned & torch.isin(ids, needed[key])))
+                for key, (ids, owned) in layout.items()}
+        parts.append((patch, rows))
     return parts, owners
 
 
@@ -74,10 +97,10 @@ def map_state(tree, function, path=()):
     return tree
 
 
-class CoupledPartition(_Collective):
+class CoupledPartition:
     """One worker owns its native atmosphere, ocean, ice, land and column memory."""
-    def __init__(self, rank, peer, rows, adapter, receiver, runoff, shelf):
-        self.rank, self.peer, self.rows = rank, peer, rows
+    def __init__(self, rank, exchange, rows, counts, adapter, receiver, runoff, shelf):
+        self.rank, self.exchange, self.rows, self.counts = rank, exchange, rows, counts
         self.model = adapter.model
         self.cells, self.owned = rows["cell"].ids, rows["cell"].owned
         self.edges, self.edge_owned = rows["edge"].ids, rows["edge"].owned
@@ -96,29 +119,36 @@ class CoupledPartition(_Collective):
     def runoff(self, amount):
         wet = self.rows["wet"]
         out = amount.new_empty(len(wet.ids))
-        out[wet.owned] = self.runoff_route.route(amount[self.rows["land"].owned])
+        out[wet.owned] = self.runoff_route.route(amount[self.rows["land"].owned], self.exchange)
         return self.sync("wet", out)
 
     def any_rank(self, condition):
-        local = bool(condition)
-        self.peer.send(local)
-        other = self.peer.recv()
-        return local or other
+        return bool(self.exchange.maximum(self.rank, torch.as_tensor(condition, dtype=torch.bool)))
 
     def any_cells(self, mask):
         return self.any_rank(mask[self.owned].any())
 
+    def all_owned(self, values):
+        local = values.reshape(len(self.owned), -1)[self.owned].all()
+        return not self.any_rank(not bool(local))
+
+    def max_owned(self, values):
+        local = values.reshape(len(self.owned), -1)[self.owned].max()
+        return float(self.exchange.maximum(self.rank, local))
+
+    def any_limited(self, beta):
+        levels = self.levels
+        horizontal, vertical = beta.split((len(self.edges) * levels, len(self.cells) * (levels - 1)))
+        return self.any_rank((horizontal.reshape(-1, levels)[self.edge_owned] < 1).any()
+                             | (vertical.reshape(-1, levels - 1)[self.owned] < 1).any())
+
     def max_columns(self, values, dimensions):
-        local = values[self.owned].amax(dimensions)
-        self.peer.send(local.tolist())
-        return torch.maximum(local, local.new_tensor(self.peer.recv()))
+        return self.exchange.maximum(self.rank, values[self.owned].amax(dimensions))
 
     def sync(self, kind, v):
         rows = self.rows[kind]
-        ghosts = rows.ghosts
-        shape = (len(ghosts), *v.shape[1:])
-        incoming = _exchange(self.rank, self.peer, v[rows.send], prod(shape))
-        v.index_copy_(0, ghosts, incoming.reshape(shape))
+        incoming = self.exchange.select(v[rows.send], rows.send_ids, rows.ghost_ids, self.counts[kind])
+        v.index_copy_(0, rows.ghosts, incoming)
         return v
 
     def refresh_donor(self, amounts):
@@ -156,10 +186,8 @@ class CoupledPartition(_Collective):
             error = None
         except CarrierOutflowError as exc:
             error = str(exc)
-        self.peer.send(error)
-        remote = self.peer.recv()
-        if error or remote:
-            raise CarrierOutflowError(error or remote)
+        if self.any_rank(error is not None):
+            raise CarrierOutflowError(error or "carrier outflow on another partition")
         return result
 
     def sync_drag(self, state):
@@ -194,7 +222,7 @@ class CoupledPartition(_Collective):
             if not self.any_rank(failed.any()):
                 return result, deferred[self.owned]
             hold = torch.zeros_like(requested)
-            hold[self.owned] = self.shelf.hold(failed[self.owned])
+            hold[self.owned] = self.shelf.hold(failed[self.owned], self.exchange)
             self.sync("cell", hold)
             # Ghost-only failures on a truncated stencil must never defer an owner.
             rim = failed & ~self.owned

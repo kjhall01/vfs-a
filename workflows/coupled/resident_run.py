@@ -1,30 +1,33 @@
-"""Lifetime and output boundary for the two-process radiation-off coastal experiment."""
+"""Lifetime and output boundary for the multiprocess radiation-off coastal experiment."""
 from contextlib import contextmanager
 from dataclasses import replace
 from io import BytesIO
 import multiprocessing as mp
 from multiprocessing.connection import wait
 import traceback
+import pickle
 
 import torch
 
 from workflows.coupled import campaign as c
 from workflows.coupled.surface_output import sea_surface_temperature, surface_currents
-from workflows.coupled.partition_routes import RunoffRoute, ShelfNeighbors
+from workflows.coupled.partition_routes import RunoffRoute, ShelfNeighbors, SharedRows
 from workflows.coupled.resident import CoupledPartition, coupled_patches, map_state
 
 
 @torch.no_grad()
-def worker(rank, control, peer, cfg, source, patch, rows, geography, payload, runoff, shelf, drop, exchange_fields):
+def worker(rank, control, exchange, cfg, source, startup, counts, exchange_fields):
     try:
         torch.set_num_interop_threads(1)
+        patch, rows, geography, payload, runoff, shelf, drop = pickle.loads(startup)
+        del startup
         adapter, _, receiver, template = c.build(cfg, source, None, mesh=patch, geography=geography,
                                                  smoke_no_radiation=True)
         air, sea, _ = c.unpack(payload, adapter, receiver, template, None, verified_grid=True)
         del payload, template
         flux = {}
         receiver.land_surface.runoff_drop = drop
-        part = CoupledPartition(rank, peer, rows, adapter, receiver, runoff, shelf)
+        part = CoupledPartition(rank, exchange, rows, counts, adapter, receiver, runoff, shelf)
         control.send(None)
         while (message := control.recv()) != "close":
             op, dt = message if isinstance(message, tuple) else (message, cfg.physics_dt)
@@ -58,7 +61,6 @@ def worker(rank, control, peer, cfg, source, patch, rows, geography, payload, ru
         control.send(f"worker {rank} failed\n{traceback.format_exc()}")
     finally:
         control.close()
-        peer.close()
 
 
 def receive(pipes):
@@ -82,7 +84,7 @@ def assembled(parts, shards):
     def visit(path, values):
         sample = values[0]
         if isinstance(sample, dict):
-            if sample.keys() != values[1].keys():
+            if any(sample.keys() != other.keys() for other in values[1:]):
                 raise ValueError(f"rank field keys differ at {path}")
             return {k: visit((*path, k), [v[k] for v in values]) for k in sample}
         def gather(kind, value):
@@ -93,7 +95,7 @@ def assembled(parts, shards):
             return out
         if isinstance(sample, torch.Tensor):
             return map_state(sample, gather, path)
-        if values[0] != values[1]:
+        if any(sample != other for other in values[1:]):
             raise ValueError(f"ranks disagree on {path}")
         return sample
     return visit((), shards)
@@ -117,9 +119,18 @@ def resident_workers(adapter, receiver, cfg, source, geography, payload, *, exch
         raise ValueError("resident ALE requires the coordinated partial-cell projection")
     if cfg.gm_redi and not cfg.shelf_redi:
         raise ValueError("resident GM/Redi currently requires the shelf operator")
-    parts, owners = coupled_patches(adapter, receiver.land_surface)
+    mesh = adapter.model.mesh
+    catchment = receiver.land_surface
+    ranks = cfg.coupled_workers
+    parts, owners = coupled_patches(adapter, catchment, ranks)
+    counts = dict(cell=mesh.nCells, edge=mesh.nEdges, land=int(catchment.land.sum()), wet=int(catchment.wet.sum()))
+    for rank, (_, rows) in enumerate(parts):
+        if not len(rows["land"].ids) or not len(rows["wet"].ids):
+            raise ValueError(f"coastal worker {rank} requires land and water in its patch including halos")
     ctx = mp.get_context("spawn")
-    peers = ctx.Pipe()
+    capacity = max(mesh.nEdges * max(cfg.ocean_levels, cfg.atmosphere_levels),
+                   mesh.nCells * 4 * (cfg.atmosphere_levels + 1))
+    exchange = SharedRows(ctx, ranks, capacity)
     workers, pipes = [], []
     try:
         for rank, (patch, rows) in enumerate(parts):
@@ -128,18 +139,18 @@ def resident_workers(adapter, receiver, cfg, source, geography, payload, *, exch
             cells = rows["cell"].ids
             geo = {k: v[cells.numpy()] for k, v in geography.items()}
             local = map_state(payload, lambda kind, v: v[rows[kind].ids])
-            catchment = receiver.land_surface
-            runoff = RunoffRoute(catchment, owners, rank, peers[rank])
-            mesh = adapter.model.mesh
-            shelf = ShelfNeighbors(mesh.cellsOnEdge[receiver.H.model.ocean.domain.active_edge], owners, rank, peers[rank])
-            process = ctx.Process(target=worker, args=(rank, child, peers[rank], cfg_local, source, patch,
-                                 rows, geo, local, runoff, shelf, catchment.runoff_drop[rows["land"].ids], exchange_fields))
+            runoff = RunoffRoute(catchment, owners, rank)
+            shelf = ShelfNeighbors(mesh.cellsOnEdge[receiver.H.model.ocean.domain.active_edge], owners, rank)
+            # A single byte packet avoids one OS shared-memory handle per small
+            # tensor at spawn. Only the reusable exchange buffer is shared.
+            startup = pickle.dumps((patch, rows, geo, local, runoff, shelf,
+                                    catchment.runoff_drop[rows["land"].ids]), protocol=pickle.HIGHEST_PROTOCOL)
+            process = ctx.Process(target=worker, args=(rank, child, exchange, cfg_local, source,
+                                                      startup, counts, exchange_fields))
             process.start()
             child.close()
             pipes.append(pipe)
             workers.append(process)
-        for peer in peers:
-            peer.close()
         receive(pipes)
         yield WorkerGroup(parts, pipes, area)
         for p in pipes:
@@ -150,7 +161,7 @@ def resident_workers(adapter, receiver, cfg, source, geography, payload, *, exch
             if w.is_alive():
                 w.terminate()
                 w.join()
-        for p in (*pipes, *peers):
+        for p in pipes:
             p.close()
 
 
@@ -169,13 +180,14 @@ class WorkerGroup:
         return receive(self.pipes)
 
     def campaign_step(self, dt):
-        first, second = self._request(("campaign", dt))
-        if first[0] != second[0]:
+        results = self._request(("campaign", dt))
+        first = results[0]
+        if any(result[0] != first[0] for result in results[1:]):
             raise ValueError("partition clocks diverged")
-        report = combine_reports(first[1], second[1], self.area_fraction)
+        report = combine_reports([result[1] for result in results], self.area_fraction)
         surface = {}
         for name in first[2]:
-            chunks = [torch.from_numpy(rank[2][name]) for rank in (first, second)]
+            chunks = [torch.from_numpy(rank[2][name]) for rank in results]
             field = chunks[0].new_empty(sum(len(ids) for ids in self.cell_ids))
             for ids, chunk in zip(self.cell_ids, chunks):
                 field[ids] = chunk
@@ -187,9 +199,9 @@ class WorkerGroup:
         return assembled(self.parts, shards)
 
 
-def combine_reports(left, right, weights):
+def combine_reports(reports, weights):
     """Combine owned local means, event counts and peaks for one campaign ledger."""
-    if left.keys() != right.keys():
+    if any(reports[0].keys() != other.keys() for other in reports[1:]):
         raise ValueError("partition report keys differ")
     cadence = {"ocean_carrier_subdivisions", "gmredi_steps", "gm_limiting_passes",
                "redi_energy_limiting_passes", "eddy_decay_steps", "ale_steps"}
@@ -203,16 +215,16 @@ def combine_reports(left, right, weights):
               "redi_energy_limited_rows", "redi_energy_blocked_rows", "ale_changed_columns",
               "ale_deferred_columns", "vapor_correction_events", "interface_vapor_correction_events"}
     report = {}
-    for key, a in left.items():
-        b = right[key]
+    for key in reports[0]:
+        values = [report[key] for report in reports]
         if key in means:
-            report[key] = weights[0] * a + weights[1] * b
+            report[key] = sum(w * v for w, v in zip(weights, values))
         elif key in peaks:
-            report[key] = max(a, b)
+            report[key] = max(values)
         elif key in counts:
-            report[key] = a + b
-        elif key in cadence and a == b:
-            report[key] = a
+            report[key] = sum(values)
+        elif key in cadence and all(v == values[0] for v in values):
+            report[key] = values[0]
         else:
             raise ValueError(f"unrecognized or inconsistent partition report: {key}")
     return report

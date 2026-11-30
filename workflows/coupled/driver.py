@@ -22,10 +22,17 @@ def exchange_step(
     adapter.check(atmosphere)
     receiver.check_geometry(adapter, atmosphere, surface)
     tiles = receiver.tiles(surface, ice_temperature)
+    partition = getattr(adapter, "partition", None)
+    if partition:
+        partition.sync("cell", tiles.velocity)
     start = prepare_surface(atmosphere, tiles)
     columns, geometry = adapter.mapping.columns(
         start.atmosphere, start.cloud_fraction, omega
     )
+    if partition:
+        # The outer ghost ring has an incomplete horizontal wind stencil.
+        for value in (columns["u"], columns["v"], geometry["omega"]):
+            partition.sync("cell", value)
     out, surf, mem, rad = adapter.column_call(
         start, dt, columns, geometry, surface_tiles=tiles
     )

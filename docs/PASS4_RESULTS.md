@@ -1,5 +1,9 @@
 # Pass 4 — physical-field workflow
 
+## CPU campaign worker counts
+
+The experimental resident campaign exposes 2, 4 and 8 geographic workers. A Linux CPU float64 campaign resumed the day-145 Earth checkpoint with four workers and continued from its on-disk restart with eight. A separate small coupled island replay compared every native checkpoint and exchange field against serial through an ALE event at each worker count. The [local commands and eight-worker numerical result](RESIDENT_COUPLED.md) describe the radiation-off scope.
+
 ## Ordered atmospheric transport on CPU
 
 Enable the experimental CPU path with `--compile --fixed-mesh-transport` or
