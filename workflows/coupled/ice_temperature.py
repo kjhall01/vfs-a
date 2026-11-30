@@ -248,7 +248,7 @@ class ThermalSnowOceanIce(SnowOceanIce):
         if any(
             value is not None
             for name, value in options.items()
-            if name not in ("stage_callback", "dynamics_integrator", "apply_mixing", "retry_carrier")
+            if name not in ("stage_callback", "dynamics_integrator", "apply_mixing", "apply_drag", "retry_carrier")
         ):
             raise ValueError(
                 "thermal ice uses shared atmospheric exchange for external forcing"

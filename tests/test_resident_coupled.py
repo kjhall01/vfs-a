@@ -10,10 +10,10 @@ from workflows.coupled import campaign
 from workflows.coupled.resident_run import resident_workers
 
 
-@pytest.mark.parametrize(("workers", "halo"), [(2, 2), (4, 5), (8, 5)])
+@pytest.mark.parametrize(("workers", "halo", "substeps"), [(2, 2, 0), (4, 5, 0), (8, 5, 0), (2, 2, 4)])
 @torch.no_grad()
-def test_coastal_workers_continue_through_ale(config, source, workers, halo):
-    cfg = replace(config, coupled_workers=workers, halo=halo, cells=128, threads=1, shelf_redi=True, partial_cell_layers=True,
+def test_coastal_workers_continue_through_ale(config, source, workers, halo, substeps):
+    cfg = replace(config, coupled_workers=workers, halo=halo, ice_stress_substeps=substeps, cells=128, threads=1, shelf_redi=True, partial_cell_layers=True,
                   matched_shelf_momentum=True, ice_ocean_drag="native_edge", ale_dt=120)
     adapter, air, receiver, sea = campaign.build(cfg, source, None, island=True, smoke_no_radiation=True)
     mesh = adapter.model.mesh

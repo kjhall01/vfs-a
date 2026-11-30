@@ -157,6 +157,7 @@ class CampaignConfig:
     average_hours: float = 6
     atmosphere_vertical_momentum: str = "centered"
     halo: int = DEFAULT_HALO_RINGS
+    ice_stress_substeps: int = 0
 
     def validate(self):
         validate_precision(self.device, self.dtype)
@@ -203,6 +204,10 @@ class CampaignConfig:
             raise ValueError("matched_shelf_momentum requires partial_cell_layers and shelf_redi")
         if type(self.coupled_workers) is not int or self.coupled_workers not in (2, 4, 8):
             raise ValueError("coupled_workers must be 2, 4, or 8")
+        if type(self.ice_stress_substeps) is not int or self.ice_stress_substeps < 0:
+            raise ValueError("ice_stress_substeps must be a nonnegative integer")
+        if self.ice_stress_substeps and self.ice_ocean_drag != "native_edge":
+            raise ValueError("ice_stress_substeps requires native_edge drag")
         if type(self.halo) is not int or self.halo < 2:
             raise ValueError("halo must be an integer of at least 2 cell rings")
         if self.resident_coupled:
@@ -672,6 +677,7 @@ def build(
         for field in (land, depths):
             digest.update(field.detach().cpu().numpy().tobytes())
         adapter.geography_hash = digest.hexdigest()
+    receiver.ice_stress_substeps = config.ice_stress_substeps
     # Equilibrate the liquidus and latent/sensible storage without external heat.
     sea, _, _ = owner.phase_step(sea, 1, torch.zeros_like(area[:, :1]))
     configure_compilation(adapter, receiver, enabled=config.compile,
@@ -722,7 +728,7 @@ def _advance_water(adapter, evolved, receiver, sea, dt, config, trace):
         water, r = receiver.snow.step(
             water, step_dt, stage_callback=ocean_callback,
             dynamics_integrator=config.ocean_dynamics_integrator,
-            apply_mixing=inline_mixing, retry_carrier=True,
+            apply_drag=not config.ice_stress_substeps, apply_mixing=inline_mixing, retry_carrier=True,
         )
         ocean_report["ocean_carrier_subdivisions"] += r.carrier_subdivisions
         snow_external = float(r.external_energy / A.sum())
@@ -1271,6 +1277,7 @@ def main(argv=None):
                         help="Run CPU atmosphere and ocean dynamics concurrently before surface exchange")
     parser.add_argument("--resident-coupled", action=argparse.BooleanOptionalAction, default=None,
                         help="Advance the complete coastal interval on persistent CPU workers")
+    parser.add_argument("--ice-stress-substeps", type=int, help="wind impulse and native ice-ocean drag substeps per physics interval")
     parser.add_argument("--halo", type=int, metavar="RINGS", help="cell rings around each resident coupled patch (minimum 2, default 5)")
     parser.add_argument("--coupled-workers", type=int, choices=(2, 4, 8),
                         help="number of geographic workers with --resident-coupled (default 2); --threads is the total")
@@ -1334,7 +1341,7 @@ def main(argv=None):
         parser.error("--resume-compatible-manifest requires --resume")
     if args.preflight and args.energy_trace:
         parser.error("--energy-trace does not support --preflight")
-    override_keys = ("device", "dtype", "threads", "compile", "resident_coupled", "coupled_workers", "halo", "resident_atmosphere", "continuity_halo", "fixed_mesh_transport", "overlap_dynamics", "average_hours",
+    override_keys = ("device", "dtype", "threads", "compile", "resident_coupled", "coupled_workers", "halo", "ice_stress_substeps", "resident_atmosphere", "continuity_halo", "fixed_mesh_transport", "overlap_dynamics", "average_hours",
                      "atmosphere_vertical_momentum")
     overrides = {name: getattr(args, name) for name in override_keys if getattr(args, name) is not None}
     if args.config:
@@ -1528,7 +1535,7 @@ def main(argv=None):
                 requested_method = config.atmosphere_dynamics_integrator
                 switch_to_four_stages = saved_method == "ssprk3" and requested_method == "ssprk43"
                 expected_config = {"matched_shelf_momentum": False, "ice_ocean_drag": "midpoint", "average_hours": 6,
-                                   "atmosphere_vertical_momentum": "centered", "fixed_mesh_transport": False, "continuity_halo": False, "resident_atmosphere": False, "resident_coupled": False, "coupled_workers": 2, "halo": DEFAULT_HALO_RINGS, **saved_config, "days": config.days,
+                                   "atmosphere_vertical_momentum": "centered", "fixed_mesh_transport": False, "continuity_halo": False, "resident_atmosphere": False, "resident_coupled": False, "coupled_workers": 2, "halo": DEFAULT_HALO_RINGS, "ice_stress_substeps": 0, **saved_config, "days": config.days,
                                    "atmosphere_dynamics_integrator": requested_method}
                 if (expected_config != asdict(config) or
                         (saved_method != requested_method and not switch_to_four_stages)):

@@ -72,7 +72,8 @@ def total_water(adapter, air, receiver, water):
 
 @pytest.mark.parametrize("cover", [False, True])
 @pytest.mark.parametrize("radiation", [False, True])
-def test_combined_first_law_and_reciprocal_impulse(model, cover, radiation):
+@pytest.mark.parametrize("substeps", [0, 4])
+def test_combined_first_law_and_reciprocal_impulse(model, cover, radiation, substeps):
     driver = (
         RadiationDriver(
             RadiationDriverConfig(rad_time_step=120), PrescribedRadiationPackage()
@@ -82,6 +83,8 @@ def test_combined_first_law_and_reciprocal_impulse(model, cover, radiation):
     )
     adapter, air = initial(model, radiation=driver)
     receiver, water = surface_case(model, cover)
+    receiver.ice_stress_substeps = substeps
+    receiver.snow.coupled.drag_scheme = "native_edge"
     A = model.mesh.cell_area
     E0 = model.diagnostics(air.atmosphere)["energy"] + receiver.H.total_energy(
         water.coupled
@@ -112,6 +115,14 @@ def test_combined_first_law_and_reciprocal_impulse(model, cover, radiation):
         1
     )
     assert ((sr.ocean_impulse + sr.ice_impulse + opposite).abs() / scale).max() < 5e-13
+    ocean = water.coupled.ocean.ocean
+    initial_momentum_scale = (
+        (receiver.H.model.ocean.energy.base.mechanical.metric(ocean)[:, :1] * ocean.u_e[:, :1]).abs()
+        + (receiver.H.metric(water.coupled) * water.coupled.ice.velocity).abs()
+    )
+    assert (sr.momentum_residual.abs() / (scale + initial_momentum_scale)).max() < 5e-13
+    if cover and substeps:
+        assert (sea.coupled.ocean.tke_h[:, 0] > water.coupled.ocean.tke_h[:, 0]).any()
     for k, v in ar.column_result["tile_fluxes"].items():
         torch.testing.assert_close(v.sum(-1), ar.fluxes[k], rtol=1e-12, atol=1e-13)
     assert not torch.equal(
@@ -437,3 +448,32 @@ def test_ice_supply_second_category_can_bind_after_first_humidity_resolve(model)
     torch.testing.assert_close(q[:, 1:], tiles.frozen_mass)
     torch.testing.assert_close(q.sum(-1), cpl["flux_q"])
     torch.testing.assert_close(q[:, 0], -.2*cpl["delta_q"])
+
+
+def test_thin_ice_stress_substep_convergence(model):
+    adapter, air = initial(model)
+    receiver, water = surface_case(model)
+    receiver.snow.coupled.drag_scheme = "native_edge"
+    ice = water.coupled.ice
+    ice = replace(ice, volume=ice.area * 0.025)
+    water = replace(water, coupled=replace(water.coupled, ice=ice))
+    tiles = receiver.tiles(water, torch.full_like(water.snow_mass, 270.0))
+    air = prepare_surface(air, tiles)
+    columns, geometry = adapter.mapping.columns(air.atmosphere, air.cloud_fraction)
+    out, *_ = adapter.column_call(air, 60, columns, geometry, surface_tiles=tiles)
+    x = Exchange.from_am2(adapter, air, 60, columns, out, tiles)
+    # Steady zonal stress on thin ice for a full 20-minute exchange.
+    spin = torch.zeros_like(model.mesh.cell_xyz)
+    spin[:, 2] = 1
+    zonal = torch.linalg.cross(spin, model.mesh.cell_xyz)
+    stress = torch.zeros_like(x.stress)
+    stress[:, 1:] = -180 * ice.area[:, :, None] * zonal[:, None]
+    x = replace(x, dt=1200, stress=stress, rain=x.rain * 0, snow=x.snow * 0, vapor=x.vapor * 0)
+    velocities = []
+    for steps in (0, 4, 8, 16, 128):
+        receiver.ice_stress_substeps = steps
+        candidate, _, _ = receiver.prepare(water, x, tiles)
+        velocities.append(candidate.coupled.ice.velocity)
+    errors = [(v - velocities[-1]).abs().max().item() for v in velocities[:-1]]
+    assert errors[0] > errors[1] > errors[2] > errors[3]
+    assert velocities[3].abs().max() < velocities[0].abs().max()
