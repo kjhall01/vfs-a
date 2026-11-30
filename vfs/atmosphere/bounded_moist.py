@@ -55,6 +55,7 @@ class BoundedGibbs:
     def __init__(self, base, vapor_floor=1e-14, dry_floor=1e-14, *, vertical_momentum="centered"):
         if vertical_momentum not in ("centered", "upwind"):
             raise ValueError("vertical_momentum must be centered or upwind")
+        self.fixed_mesh_transport = None
         self.vertical_momentum = vertical_momentum
         self.base = base
         self.vapor_floor, self.dry_floor = vapor_floor, dry_floor
@@ -159,6 +160,8 @@ class BoundedGibbs:
             dt,
             target=target_amount,
             floors=floors,
+            fixed_mesh=self.fixed_mesh_transport,
+            partition=getattr(self, "partition", None),
         )
         trace_change = torch.cat([info["delta_s"][:, None], info["delta_q"][:, 1:]], -1)
         # 4. Limiting changes Gibbs traces. Area-normalized energy derivatives

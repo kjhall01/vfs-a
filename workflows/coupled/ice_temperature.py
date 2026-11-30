@@ -186,6 +186,8 @@ class ThermalSnowOceanIce(SnowOceanIce):
         )
 
     def phase_step(self, state, dt, heat_flux):
+        if partition := getattr(self, "partition", None):
+            partition.sync_sea(state)
         self.check(state)
         phase = ThermalPhase(self, state)
         end, report = phase.apply(state.coupled, dt, heat_flux=heat_flux)
@@ -198,7 +200,10 @@ class ThermalSnowOceanIce(SnowOceanIce):
         return result, report.external_heat.sum(), (A * melt).sum()
 
     def tendency(self, state, dt, **options):
-        rhs, report = super().tendency(state, dt, **options)
+        if partition := getattr(self, "partition", None):
+            rhs, report = partition.ocean_tendency(super().tendency, state, dt, options)
+        else:
+            rhs, report = super().tendency(state, dt, **options)
         ice = state.coupled.ice
         mesh = state.coupled.ocean.ocean.mesh
         de = torch.zeros_like(state.cold_content)
@@ -222,9 +227,12 @@ class ThermalSnowOceanIce(SnowOceanIce):
 
     def add(self, state, rhs, dt):
         bare = super().add(state, rhs, dt)
-        return ThermalIceState(
+        end = ThermalIceState(
             bare.coupled, bare.snow_mass, state.cold_content + dt * rhs.cold_content, state.land
         )
+        if partition := getattr(self, "partition", None):
+            partition.sync_sea(end)
+        return end
 
     def blend(self, first, second, weight):
         bare = super().blend(first, second, weight)
@@ -240,7 +248,7 @@ class ThermalSnowOceanIce(SnowOceanIce):
         if any(
             value is not None
             for name, value in options.items()
-            if name not in ("stage_callback", "dynamics_integrator", "apply_mixing", "retry_carrier")
+            if name not in ("stage_callback", "dynamics_integrator", "apply_mixing", "apply_drag", "retry_carrier")
         ):
             raise ValueError(
                 "thermal ice uses shared atmospheric exchange for external forcing"

@@ -1,5 +1,7 @@
 # Current package documentation
 
+The experimental CPU campaign flag `--compile --fixed-mesh-transport` selects ordered cell gathers for atmospheric tracer and cloud transport. See [verification and timing](../docs/PASS4_RESULTS.md#ordered-atmospheric-transport-on-cpu).
+
 The [vertical momentum option](../workflows/coupled/CAMPAIGN.md#vertical-transport-of-atmospheric-momentum) enables full-column donor-cell transport with local heat recovery in the coupled atmosphere.
 
 Use the [coupled restart and surface-output guide](../workflows/coupled/CAMPAIGN.md#outputs-and-restarting) to continue in place, change input paths or configure precipitation, evaporation and SST averages.

@@ -82,6 +82,8 @@ def _funded_factors(model, before, after, failure, metrics):
     best = torch.where(budget >= 0, fractions, 0.).amax(1)
     layer = torch.ones_like(h)
     layer[bad] = torch.where(best > 0, best, 0.5)
+    if partition := getattr(model.ocean, "partition", None):
+        partition.sync("cell", layer)
     return GMRedi._interface_min(layer, metrics)
 
 
@@ -455,13 +457,18 @@ class GMRedi:
         mass = H.mass_area(before.ocean)
         safe_mass = torch.where(mass > 0, mass, torch.ones_like(mass))
         eddy_h = transported.eddy_h - work / safe_mass
+        partition = getattr(getattr(model, "ocean", None), "partition", None)
+        if partition is not None:
+            partition.sync("cell", eddy_h)
         bad = eddy_h < 0
-        if bad.any():
+        reject = partition.any_rank(bad[partition.owned].any()) if partition is not None else bad.any()
+        if reject:
             raise LocalEddyEnergyError(name, bad, remaining=eddy_h.detach())
         end = EddyState(transported.ocean, transported.tke_h, eddy_h)
         # Transported CT/SA/TKE were already checked; exchange changes only e.
         model._check_eddy(end)
-        exchange = (mass * (end.eddy_h - transported.eddy_h)).sum()
+        debit = mass * (end.eddy_h - transported.eddy_h)
+        exchange = (debit[partition.owned] if partition else debit).sum()
         residual = H.finite_change(before, end) - energy_inflow
         return end, exchange, residual
 
@@ -535,6 +542,7 @@ class GMRedi:
         s, h = state.ocean, state.ocean.h
         volume = (s.mesh.cell_area[:, None] * h).flatten()
         metrics = self._metrics(model, state)
+        partition = getattr(model.ocean, "partition", None)
         gm_diffusivity = self._gm_diffusivity(state, metrics)
         geom = self._geometry(
             model, state, part="gm", metrics=metrics, gm_diffusivity=gm_diffusivity
@@ -548,6 +556,7 @@ class GMRedi:
         factors = None
         first_halving = None
         direct_returns = False
+        owned_edges = partition.edge_owned if partition else slice(None)
         blocked = 0
         halvings = 0
         passes = 0
@@ -578,7 +587,7 @@ class GMRedi:
                     if not torch.isfinite(exc.remaining).all():
                         raise
                     incident = ~self._interface_min(~exc.bad, metrics)
-                    if not incident.any():
+                    if not (partition.any_rank(incident[partition.edge_owned].any()) if partition else incident.any()):
                         # An isolated deep layer can see only the cancellation
                         # error of the cumulative vertical-return construction.
                         if direct_returns:
@@ -593,18 +602,22 @@ class GMRedi:
                         # Close entire loops, including their vertical return flow.
                         # Re-settle from the original state as neighboring budgets change.
                         close = incident & (psi[:, 1:-1] != 0)
-                        if direct_returns and not close.any():
+                        if direct_returns and not (partition.any_rank(close[partition.edge_owned].any()) if partition else close.any()):
                             raise
                         direct_returns = True
-                        blocked += int(close.sum())
+                        blocked += int(close[owned_edges].sum())
                         factors = torch.where(close, 0., factors)
                     if passes == 0 and self.gm_energy_scheme == "quadratic_funded_donor_parcel":
                         first_halving = factors
                         factors = _funded_factors(model, state, transported, exc, metrics)
             passes += 1
+            if partition is not None:
+                partition.sync("edge", factors)
             psi = torch.cat((proposed[:, :1], proposed[:, 1:-1] * factors, proposed[:, -1:]), 1)
             horizontal, vertical, i, j, carrier = self._carriers(psi, metrics, h, direct_returns=direct_returns)
 
+        if partition is not None:
+            partition.sync_ocean(gm)
         # Redi follows the UPDATED density surfaces, not the pre-GM slopes.
         redi_geometry = self._geometry(model, gm, part="redi", metrics=metrics)
         redi_slope = redi_geometry[0]
@@ -617,6 +630,7 @@ class GMRedi:
         step_number = dt * bound
         if (step_number > self.cfl).any():
             raise FloatingPointError("Redi explicit step exceeds bound; reduce dt")
+        owned_rows = partition.edge_owned[operator.faces.edge] if partition else slice(None)
         limited_fluxes = 0
         if self.positive_redi:
             # CT is signed; SA, passives, TKE and mesoscale energy are positive
@@ -625,7 +639,7 @@ class GMRedi:
                 -dt * flux[..., 1:],
                 volume.reshape(*h.shape, 1) * column_values[..., 1:],
             )
-            limited_fluxes = int((scale < 1).sum())
+            limited_fluxes = int((scale[owned_rows] < 1).sum())
             flux = torch.cat((flux[..., :1], flux[..., 1:] * scale), -1)
         # Retry only the Redi part, starting from the same accepted GM state.
         # Scaling a complete row preserves the conservative transpose for every
@@ -645,7 +659,9 @@ class GMRedi:
                     raise
                 bad = exc.bad
                 remaining = exc.remaining[bad]
-                peak_deficit = max(peak_deficit, float((-remaining / h[bad]).max()))
+                measured = bad & partition.owned[:, None] if partition else bad
+                if measured.any():
+                    peak_deficit = max(peak_deficit, float((-exc.remaining[measured] / h[measured]).max()))
                 allowance = torch.ones_like(h)
                 if redi_passes < 2:
                     # Estimate the affordable fraction of this trial's net cost.
@@ -656,9 +672,12 @@ class GMRedi:
                     # If interacting rows still overdraw, close all rows touching
                     # those layers. Each such pass removes at least one live row.
                     allowance[bad] = 0.0
+                if partition is not None:
+                    partition.sync("cell", allowance)
                 factor = operator.row_min(allowance)
                 active = flux.ne(0).any(-1)
-                if not ((factor < 1) & active).any():
+                progress = ((factor < 1) & active).any()
+                if not (partition.any_rank(progress) if partition else progress):
                     raise
                 factor = torch.where(active, factor, 1.)
                 row_scale = factor if row_scale is None else row_scale * factor
@@ -698,11 +717,11 @@ class GMRedi:
             gm_diffusivity,
             limited_fluxes,
             passes,
-            0 if factors is None else int((factors < 1).sum()),
+            0 if factors is None else int((factors[owned_edges] < 1).sum()),
             gm_blocked_interfaces=blocked,
             redi_energy_limiting_passes=redi_passes,
-            redi_energy_limited_rows=0 if row_scale is None else int((row_scale < 1).sum()),
-            redi_energy_blocked_rows=0 if row_scale is None else int((row_scale == 0).sum()),
+            redi_energy_limited_rows=0 if row_scale is None else int((row_scale[owned_rows] < 1).sum()),
+            redi_energy_blocked_rows=0 if row_scale is None else int((row_scale[owned_rows] == 0).sum()),
             redi_energy_deficit_max_J_kg=peak_deficit,
         )
         return end, report

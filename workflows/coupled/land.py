@@ -55,6 +55,8 @@ class LandCatchment:
         return cells
 
     def route(self, amount):
+        if partition := getattr(self, "partition", None):
+            return partition.runoff(amount)
         area = self.mesh.cell_area
         total = torch.zeros_like(area[self.wet]).index_add(0, self.outlet, amount * area[self.land])
         return total / area[self.wet]

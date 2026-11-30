@@ -406,12 +406,13 @@ class AM2Adapter:
                 surf["t_surf"],
             )
             cpl = p.couple(dn["vd"], sfc, surf, update_ocean=surface_tiles is None)
+            partition = getattr(self, "partition", None)
             if isinstance(surface_tiles, ColumnTiles):
-                cpl, tile_raw = fund_column_evaporation(p, dn["vd"], surf, sfc, cpl, surface_tiles, dt, tile_raw)
+                cpl, tile_raw = fund_column_evaporation(p, dn["vd"], surf, sfc, cpl, surface_tiles, dt, tile_raw, partition=partition)
             ice_limits = {}
             if surface_tiles is not None and surface_tiles.frozen_mass is not None:
                 cpl, tile_raw, ice_limits = fund_ice_sublimation(
-                    p, dn["vd"], surf, sfc, cpl, surface_tiles, dt, tile_raw
+                    p, dn["vd"], surf, sfc, cpl, surface_tiles, dt, tile_raw, partition=partition
                 )
             up = p.up(dt, T, u, v, R, pf, ph, zf, zh, omega, dn, cpl, surf, mem)
             out = {k: up[k] for k in ("udt", "vdt", "tdt", "rdt")}
@@ -519,6 +520,7 @@ class AM2Adapter:
         dp, mass = p.diff(), interface_pressure_mass(p.diff())
         T1, R1 = column["T"] + dt * out["tdt"], column["tracers"] + dt * out["rdt"]
         eps = torch.finfo(T1.dtype).eps
+        partition = getattr(self, "partition", None)
         if "endpoint_tracers" in out:
             Tend, Rend = out["endpoint_temperature"], out["endpoint_tracers"]
             for actual, expected in ((Tend, T1), (Rend, R1)):
@@ -533,15 +535,14 @@ class AM2Adapter:
             # The port exposes its actual endpoint as well as tendencies. Use
             # it to avoid reconstructing an exhausted store by cancellation.
             # Available water bounds intermediate liquid/vapor/ice transfers.
-            water_scale = torch.maximum(
-                column["tracers"][..., :3].abs().sum(-1).amax(),
-                Rend[..., :3].abs().sum(-1).amax(),
-            )
-            tolerance = torch.cat((water_scale.expand(3), water_scale.new_ones(1))) * (
-                128 * eps
-            )
+            def column_max(values, axes):
+                return partition.max_columns(values, axes) if partition else values.amax(axes)
+
+            water_scale = column_max(torch.maximum(column["tracers"][..., :3].abs().sum(-1),
+                                                    Rend[..., :3].abs().sum(-1)), (0, 1))
+            tolerance = torch.cat((water_scale.expand(3), water_scale.new_ones(1))) * (128 * eps)
             temp_error = (Tend - T1).abs()
-            temp_tol = 128 * eps * column["T"].abs().amax()
+            temp_tol = 128 * eps * column_max(column["T"].abs(), (0, 1))
             tracer_error = (Rend - R1).abs()
             bad_temp = temp_error > temp_tol
             bad_tracer = tracer_error > tolerance
@@ -579,6 +580,8 @@ class AM2Adapter:
         # or signed condensate roundoff at an exhausted store. Admit and report
         # these unchanged, consistently with VFS's existing condensate policy.
         condensate_tolerance = 32 * eps * R1[..., 1:3].abs().amax((0, 1))
+        if partition:
+            condensate_tolerance = 32 * eps * partition.max_columns(R1[..., 1:3].abs(), (0, 1))
         cloud_roundoff = None
         cloud = R1[..., 3]
         bad_cloud = (cloud < -128 * eps) | (cloud > 1 + 128 * eps)
@@ -602,7 +605,7 @@ class AM2Adapter:
                     f"; dt={dt} seconds; {detail}"
                 )
         upstream_out = out
-        T1, R1, out, vapor_correction = restore_positive_vapor(T1, R1, out, dt, dp=dp)
+        T1, R1, out, vapor_correction = restore_positive_vapor(T1, R1, out, dt, dp=dp, partition=partition)
         if vapor_correction is not None:
             cell, level = vapor_correction["indices"].unbind(-1)
             layer_mass = dp[cell, level] / g

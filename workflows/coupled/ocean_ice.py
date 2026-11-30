@@ -30,6 +30,7 @@ class SurfaceReport:
 
 class OceanIceReceiver:
     def __init__(self, snow):
+        self.ice_stress_substeps = 0
         self.snow = snow
         self.H = snow.hamiltonian
         self.wind = KineticWindMap(self.H.model.ocean.mesh)
@@ -176,26 +177,36 @@ class OceanIceReceiver:
         if ((N1 == 0) & ((pi + Ji) != 0)).any():
             raise ValueError("nonzero momentum enters an empty ice edge")
         uw, ui = pw / safe(M1), pi / safe(N1)
-        uw1, ui1 = uw + Jw / safe(M1), torch.where(N1 > 0, ui + Ji / safe(N1), 0.0)
-        # Finite work of the stress kick AFTER water incorporation, using the
-        # exact native midpoint. The atmosphere receives its negative.
-        stress_ke = (uw + 0.5 * Jw / safe(M1)) * Jw + (ui + 0.5 * Ji / safe(N1)) * Ji
+        # Integrate the prescribed interval impulse at fixed post-mass-exchange
+        # geometry. Each kick pays its finite midpoint work. Reciprocal drag
+        # transfers the dissipated kinetic energy to the native ocean TKE.
+        steps = self.ice_stress_substeps or 1
+        jw, ji = Jw / steps, Ji / steps
+        dw, di = jw / safe(M1), ji / safe(N1)
+        stress_ke = torch.zeros_like(jw)
+        coupled = candidate.coupled
+        for step in range(steps):
+            stress_ke = stress_ke + ((uw + 0.5 * dw) * jw + (ui + 0.5 * di) * ji)
+            uw1 = uw + dw
+            ui1 = torch.where(N1 > 0, ui + di, 0.0)
+            trial = trial.with_tensors(torch.cat((uw1, s.u_e[:, 1:]), -1), h, temp_h, s.salt_h, s.tracer_h)
+            coupled = replace(coupled, ice=replace(ice1, velocity=ui1),
+                              ocean=replace(coupled.ocean, ocean=trial))
+            if self.ice_stress_substeps:
+                # The first exchange establishes post-mass geometry. TKE is
+                # accumulated locally and does not feed drag. Refresh it and
+                # the full state on the last step for the surface energy solve.
+                coupled, _ = self.snow.coupled.drag_step(
+                    coupled, exchange.dt / steps, velocities_only=0 < step < steps - 1
+                )
+                uw1, ui1 = coupled.ocean.ocean.u_e[:, :1], coupled.ice.velocity
+            uw, ui = uw1, ui1
+        candidate = replace(candidate, coupled=coupled)
         work = (
             ConstantDensityEnergy.interpolation_transpose(mesh, stress_ke)[:, 0]
             / A[:, 0]
         )
         exchange = exchange.with_stress_work(-work)
-        trial = trial.with_tensors(
-            torch.cat((uw1, s.u_e[:, 1:]), -1), h, temp_h, s.salt_h, s.tracer_h
-        )
-        candidate = replace(
-            candidate,
-            coupled=replace(
-                candidate.coupled,
-                ice=replace(ice1, velocity=ui1),
-                ocean=replace(old.ocean, ocean=trial),
-            ),
-        )
         residual = (
             M1 * uw1
             - M0 * s.u_e[:, :1]

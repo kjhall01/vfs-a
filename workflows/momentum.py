@@ -13,6 +13,9 @@ import torch
 class KineticWindMap:
     def __init__(self, mesh):
         self.mesh = mesh
+        if hasattr(mesh, "patch_wind_coefficients"):
+            self.coefficients = mesh.patch_wind_coefficients
+            return
         edges = mesh.safe_edges_on_cell
         # I_ce is exactly the ownership used by native cell_to_edge and KE.
         share = mesh.cell_edge_area / mesh.edge_side_area.sum(-1)[edges]

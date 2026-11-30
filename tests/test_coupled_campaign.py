@@ -408,8 +408,20 @@ def test_coupled_restart_including_cached_radiation(source, config, tmp_path, na
         )
 
 
+def test_workers_restart_rejects_unknown_source_on_either_side():
+    from workflows.coupled.restart_compat import pre_workers_sources, verify_compatible_source_delta
+
+    current = c.source_hashes()
+    parent = pre_workers_sources(current)
+    assert verify_compatible_source_delta(parent, current)["coupled_workers_configurable"]
+    with pytest.raises(ValueError):
+        verify_compatible_source_delta(parent | {"vfs/ice/snow.py": "changed"}, current)
+    with pytest.raises(ValueError):
+        verify_compatible_source_delta(parent, current | {"workflows/coupled/resident.py": "changed"})
+
+
 def test_extend_campaign_horizon_with_original_manifest(source, config, tmp_path):
-    from workflows.coupled.restart_compat import NATIVE_VAPOR_VERIFIER, PRE_CLOUD_ADAPTER_SHA, VERIFIER, PRE_DRAG_HASHES, PRE_UPWIND_HASHES, pre_shelf_sources, pre_output_sources
+    from workflows.coupled.restart_compat import NATIVE_VAPOR_VERIFIER, PRE_CLOUD_ADAPTER_SHA, VERIFIER, PRE_DRAG_HASHES, PRE_UPWIND_HASHES, pre_shelf_sources, pre_output_sources, pre_workers_sources
 
     path = tmp_path / "config.yaml"
     args = ["--source", str(source), "--config", str(path), "--smoke-no-radiation"]
@@ -417,7 +429,7 @@ def test_extend_campaign_horizon_with_original_manifest(source, config, tmp_path
     new = tmp_path / "continued"
     control = tmp_path / "control"
     path.write_text(yaml.safe_dump(c.asdict(replace(config, days=30))))
-    parent_sources = {**c.source_hashes(), **PRE_UPWIND_HASHES}
+    parent_sources = {**pre_workers_sources(c.source_hashes()), **PRE_UPWIND_HASHES}
     previous_sources = pre_shelf_sources({**pre_output_sources(parent_sources), **PRE_DRAG_HASHES})
     previous_sources["workflows/pyam21/adapter.py"] = PRE_CLOUD_ADAPTER_SHA
     previous_sources[VERIFIER] = NATIVE_VAPOR_VERIFIER
@@ -433,6 +445,9 @@ def test_extend_campaign_horizon_with_original_manifest(source, config, tmp_path
             del fields["ice_ocean_drag"]
             del fields["average_hours"]
             del fields["atmosphere_vertical_momentum"]
+            for key in ("fixed_mesh_transport", "continuity_halo", "resident_atmosphere", "resident_coupled",
+                        "coupled_workers", "halo", "ice_stress_substeps"):
+                del fields[key]
         return fields
 
     with patch.object(c, "source_hashes", return_value=previous_sources), patch.object(c, "asdict", pilot_asdict):
@@ -446,6 +461,7 @@ def test_extend_campaign_horizon_with_original_manifest(source, config, tmp_path
     restart = Path("restarts/restart_00000120.nc")
     same_tree(c.read_checkpoint(new/restart), c.read_checkpoint(control/restart))
     audit = json.loads((new/"compatible_resume_audit.json").read_text())
+    assert audit["coupled_workers_configurable"] is True
     assert audit["horizon_days"] == {"prior": 30, "current": 395}
     assert audit["numerical_change"] == "pyam21_cloud_area_boundary_roundoff"
 
@@ -953,3 +969,37 @@ def test_campaign_records_native_vapor_recovery_when_resuming(source, config, tm
     with Dataset(second / "diagnostics.nc") as ds:
         for key in ("interface_vapor_correction_events", "interface_vapor_correction_kg_m2"):
             assert ds[key][0] > 0 and ds[key][-1] == ledger[key]
+
+
+def test_continuity_halo_campaign_build(source, config):
+    with pytest.raises(ValueError, match="at least two threads"):
+        replace(config, continuity_halo=True, threads=1).validate()
+    cfg = replace(config, continuity_halo=True, threads=2)
+    adapter, air, receiver, sea = c.build(cfg, source, None, smoke_no_radiation=True)
+    kernel = adapter.model.dynamics.kernel
+    pool = kernel.continuity_halo
+    try:
+        with torch.no_grad():
+            split_air, split_sea, _ = c.advance(adapter, air, receiver, sea, cfg.physics_dt, cfg)
+            kernel.continuity_halo = None
+            base_air, base_sea, _ = c.advance(adapter, air, receiver, sea, cfg.physics_dt, cfg)
+        same_tree(c.pack(adapter, split_air, receiver, split_sea, "test", {}),
+                  c.pack(adapter, base_air, receiver, base_sea, "test", {}))
+    finally:
+        pool.close()
+
+
+@pytest.mark.parametrize("method", ["ssprk3", "ssprk43"])
+def test_resident_atmosphere_campaign(source, config, method):
+    cfg = replace(config, threads=2, resident_atmosphere=True, atmosphere_dynamics_integrator=method)
+    adapter, air, receiver, sea = c.build(cfg, source, None, smoke_no_radiation=True)
+    pool = adapter.resident_atmosphere
+    try:
+        with torch.no_grad():
+            x, y, _ = c.advance(adapter, air, receiver, sea, cfg.physics_dt, cfg)
+            adapter.resident_atmosphere = None
+            ref, water, _ = c.advance(adapter, air, receiver, sea, cfg.physics_dt, cfg)
+        same_tree(c.pack(adapter, x, receiver, y, "test", {}),
+                  c.pack(adapter, ref, receiver, water, "test", {}))
+    finally:
+        pool.close()

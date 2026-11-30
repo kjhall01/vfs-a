@@ -12,7 +12,7 @@ import torch
 MESH_KERNELS = ('_grad_values', '_div_values', '_cell_to_edge_values', '_edge_to_cell_values')
 
 
-def configure_compilation(adapter, receiver, *, enabled=False, backend='inductor'):
+def configure_compilation(adapter, receiver, *, enabled=False, backend='inductor', fixed_mesh_transport=False):
     """Configure one model pair before stepping; compilation itself is lazy.
 
     ``backend`` is an explicit Python verification hook. The campaign switch
@@ -31,6 +31,11 @@ def configure_compilation(adapter, receiver, *, enabled=False, backend='inductor
             if enabled else []
         ),
     )
+    if fixed_mesh_transport:
+        if not enabled or adapter.model.mesh.cell_area.device.type != "cpu":
+            raise ValueError("fixed mesh transport requires compilation on CPU")
+        manifest["targets"].append("atmosphere.fixed_mesh_transport")
+        manifest["static_shape_targets"] = ["atmosphere.fixed_mesh_transport"]
     previous = getattr(adapter, 'compilation_manifest', None)
     if previous is not None:
         if previous == manifest:
@@ -42,6 +47,9 @@ def configure_compilation(adapter, receiver, *, enabled=False, backend='inductor
         mesh = adapter.model.mesh
         for name in MESH_KERNELS:
             setattr(mesh, name, torch.compile(getattr(mesh, name), **options))
+        if fixed_mesh_transport:
+            from vfs.atmosphere.fixed_mesh_transport import FixedMeshTransport
+            adapter.model.transport.fixed_mesh_transport = FixedMeshTransport(mesh, backend=backend)
         kernel = adapter.model.dynamics.kernel
         kernel.mixture_gradients = torch.compile(kernel.mixture_gradients, **options)
         receiver.H.model.compile_thermodynamics(backend=backend)
