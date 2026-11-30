@@ -123,7 +123,7 @@ def resident_workers(adapter, receiver, cfg, source, geography, payload, *, radi
     mesh = adapter.model.mesh
     catchment = receiver.land_surface
     ranks = cfg.coupled_workers
-    parts, owners = coupled_patches(adapter, catchment, ranks)
+    parts, owners = coupled_patches(adapter, catchment, ranks, halo=cfg.halo)
     counts = dict(cell=mesh.nCells, edge=mesh.nEdges, land=int(catchment.land.sum()), wet=int(catchment.wet.sum()))
     for rank, (_, rows) in enumerate(parts):
         if not len(rows["land"].ids) or not len(rows["wet"].ids):

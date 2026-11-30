@@ -42,6 +42,8 @@ def replay(args):
         args.threads = args.total_threads // ranks
     cfg = replace(cfg, coupled_workers=ranks, device="cpu", threads=args.threads, overlap_dynamics=False,
                   resident_coupled=False, resident_atmosphere=False, continuity_halo=False)
+    if args.halo is not None:
+        cfg = replace(cfg, halo=args.halo)
     if args.compile is not None:
         cfg = replace(cfg, compile=args.compile)
     if args.atmosphere_vertical_momentum is not None:
@@ -67,6 +69,7 @@ def replay(args):
     states = {n: c.unpack(payload, adapter, receiver, template, None, verified_grid=True)[:2] for n in controls}
     with resident_workers(adapter, receiver, cfg, args.source, geography, payload,
                           radiation_data=args.radiation_data, exchange_fields=bool(controls)) as workers:
+        print(f"halo {cfg.halo} rings, cells including halos {[patch.nCells for patch, _ in workers.parts]}", flush=True)
         workers.warmup()
         if controls:
             for n, (air, sea) in states.items():
@@ -127,6 +130,7 @@ def main():
     parser.add_argument("--atmosphere-vertical-momentum", choices=("centered", "upwind"),
                         help="override vertical momentum for every layout")
     parser.add_argument("--compile", action=argparse.BooleanOptionalAction, default=None, help="override compilation in the config")
+    parser.add_argument("--halo", type=int, metavar="RINGS", help="cell rings around each worker patch (overrides config)")
     parser.add_argument("--coupled-workers", type=int, choices=(2, 4, 8), help="geographic workers (overrides config)")
     budget = parser.add_mutually_exclusive_group()
     budget.add_argument("--threads", type=int, default=4, help="CPU threads per worker")

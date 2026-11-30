@@ -36,6 +36,7 @@ from workflows.coupled.ice_temperature import (
     ThermalSnowOceanIce,
     ThermalIceState,
 )
+from workflows.pyam21.resident import DEFAULT_HALO_RINGS
 from workflows.pyam21.state import copy_tree
 from workflows.coupled.compilation import configure_compilation
 from workflows.coupled.energy_trace import EnergyTrace
@@ -155,6 +156,7 @@ class CampaignConfig:
     ice_ocean_drag: str = "midpoint"
     average_hours: float = 6
     atmosphere_vertical_momentum: str = "centered"
+    halo: int = DEFAULT_HALO_RINGS
 
     def validate(self):
         validate_precision(self.device, self.dtype)
@@ -201,6 +203,8 @@ class CampaignConfig:
             raise ValueError("matched_shelf_momentum requires partial_cell_layers and shelf_redi")
         if type(self.coupled_workers) is not int or self.coupled_workers not in (2, 4, 8):
             raise ValueError("coupled_workers must be 2, 4, or 8")
+        if type(self.halo) is not int or self.halo < 2:
+            raise ValueError("halo must be an integer of at least 2 cell rings")
         if self.resident_coupled:
             if self.dtype != "float64":
                 raise ValueError("resident_coupled requires float64 native geometry")
@@ -1267,6 +1271,7 @@ def main(argv=None):
                         help="Run CPU atmosphere and ocean dynamics concurrently before surface exchange")
     parser.add_argument("--resident-coupled", action=argparse.BooleanOptionalAction, default=None,
                         help="Advance the complete coastal interval on persistent CPU workers")
+    parser.add_argument("--halo", type=int, metavar="RINGS", help="cell rings around each resident coupled patch (minimum 2, default 5)")
     parser.add_argument("--coupled-workers", type=int, choices=(2, 4, 8),
                         help="number of geographic workers with --resident-coupled (default 2); --threads is the total")
     parser.add_argument("--resident-atmosphere", action=argparse.BooleanOptionalAction, default=None,
@@ -1329,7 +1334,7 @@ def main(argv=None):
         parser.error("--resume-compatible-manifest requires --resume")
     if args.preflight and args.energy_trace:
         parser.error("--energy-trace does not support --preflight")
-    override_keys = ("device", "dtype", "threads", "compile", "resident_coupled", "coupled_workers", "resident_atmosphere", "continuity_halo", "fixed_mesh_transport", "overlap_dynamics", "average_hours",
+    override_keys = ("device", "dtype", "threads", "compile", "resident_coupled", "coupled_workers", "halo", "resident_atmosphere", "continuity_halo", "fixed_mesh_transport", "overlap_dynamics", "average_hours",
                      "atmosphere_vertical_momentum")
     overrides = {name: getattr(args, name) for name in override_keys if getattr(args, name) is not None}
     if args.config:
@@ -1341,6 +1346,8 @@ def main(argv=None):
     config = CampaignConfig(**(settings | overrides)).validate()
     if args.coupled_workers is not None and not config.resident_coupled:
         parser.error("--coupled-workers requires --resident-coupled or resident_coupled: true in the config")
+    if args.halo is not None and not config.resident_coupled:
+        parser.error("--halo requires --resident-coupled or resident_coupled: true in the config")
     if config.resident_coupled:
         if args.energy_trace:
             parser.error("--resident-coupled does not support serial energy tracing")
@@ -1521,7 +1528,7 @@ def main(argv=None):
                 requested_method = config.atmosphere_dynamics_integrator
                 switch_to_four_stages = saved_method == "ssprk3" and requested_method == "ssprk43"
                 expected_config = {"matched_shelf_momentum": False, "ice_ocean_drag": "midpoint", "average_hours": 6,
-                                   "atmosphere_vertical_momentum": "centered", "fixed_mesh_transport": False, "continuity_halo": False, "resident_atmosphere": False, "resident_coupled": False, "coupled_workers": 2, **saved_config, "days": config.days,
+                                   "atmosphere_vertical_momentum": "centered", "fixed_mesh_transport": False, "continuity_halo": False, "resident_atmosphere": False, "resident_coupled": False, "coupled_workers": 2, "halo": DEFAULT_HALO_RINGS, **saved_config, "days": config.days,
                                    "atmosphere_dynamics_integrator": requested_method}
                 if (expected_config != asdict(config) or
                         (saved_method != requested_method and not switch_to_four_stages)):
@@ -1706,8 +1713,8 @@ def main(argv=None):
         if config.resident_coupled:
             resident_checkpoint = initial_restart
             pool = execution.enter_context(start_workers(air, sea))
-            logger.info("Coupled interval CPU partitions: %d, threads per worker: %d",
-                        config.coupled_workers, config.threads // config.coupled_workers)
+            logger.info("Coupled interval CPU partitions: %d, threads per worker: %d, halo: %d rings",
+                        config.coupled_workers, config.threads // config.coupled_workers, config.halo)
             sst = sea_surface_temperature(sea) if period else None
             currents = surface_currents(sea, receiver.H.model.ocean.domain) if period else None
         seconds = air.time_seconds

@@ -20,9 +20,10 @@ from workflows.pyam21.dynamics import dynamics_fields
 # owned edge (one ring). Its force uses endpoint covectors and work on
 # incident faces; the face limiter uses the neighboring node's demand,
 # and computing that demand needs the incident donors and their continuity
-# fields. Keep five rings for this composed stencil, including compatible
-# rotation. Extra donor substeps exchange their ledger before using it again.
-RINGS = 5
+# fields. Five rings is the conservative default for this composition,
+# including compatible rotation. Coupled workers can select a narrower halo.
+# Extra donor substeps exchange their ledger before using it again.
+DEFAULT_HALO_RINGS = 5
 FIELDS = ("u_e", "ps", "entropy_content", "water_content")
 
 
@@ -30,11 +31,13 @@ def _ids(mask):
     return mask.nonzero().flatten()
 
 
-def _patch(global_mesh, cells_owned, edge_owned, *, alignment=1):
+def _patch(global_mesh, cells_owned, edge_owned, *, halo=DEFAULT_HALO_RINGS, alignment=1):
     m = global_mesh
     ends = m.cellsOnEdge
     inside = cells_owned.clone()
-    for _ in range(RINGS):
+    for _ in range(halo):
+        if inside.all():
+            break
         inside[ends[inside[ends].any(1)].flatten()] = True
     # An aligned horizontal extent keeps the CPU column kernels on their
     # vectorized path at the end of a worker batch. Add actual adjacent cells.

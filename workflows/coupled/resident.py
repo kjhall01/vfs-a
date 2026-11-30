@@ -7,7 +7,7 @@ import torch
 from vfs.ocean.transport import CarrierOutflowError
 from vfs.ocean.stratified.remap import ThermalProjectionInfeasible
 from workflows.pyam21.dynamics import dynamics_fields
-from workflows.pyam21.resident import _ids, _patch, FIELDS
+from workflows.pyam21.resident import _ids, _patch, DEFAULT_HALO_RINGS, FIELDS
 
 
 @dataclass
@@ -30,7 +30,7 @@ class Rows:
         return self.ids[self.ghosts]
 
 
-def coupled_patches(adapter, catchment, workers):
+def coupled_patches(adapter, catchment, workers, *, halo=DEFAULT_HALO_RINGS):
     mesh = adapter.model.mesh
     if workers not in (2, 4, 8) or workers > mesh.nCells:
         raise ValueError("choose 2, 4, or 8 workers, with at least one cell per worker")
@@ -49,7 +49,7 @@ def coupled_patches(adapter, catchment, workers):
     patches = []
     layouts = []
     for rank in range(workers):
-        patch, cells, edges, co, eo = _patch(mesh, owners == rank, owners[mesh.cellsOnEdge[:, 0]] == rank, alignment=32)
+        patch, cells, edges, co, eo = _patch(mesh, owners == rank, owners[mesh.cellsOnEdge[:, 0]] == rank, halo=halo, alignment=32)
         # Preserve the full-grid reconstructions, even at the artificial outer rim.
         # Missing contributors have zero weights, never a spurious edge-zero impulse.
         for key in ("cell_xyz", "cell_rec_basis1", "cell_rec_basis2", "cell_rec_w1",

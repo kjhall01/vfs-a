@@ -1,5 +1,6 @@
 """Exercise radiation clocks and NetCDF restart with spawned geographic workers."""
 from dataclasses import asdict, replace
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -36,7 +37,9 @@ def worker_with_analytic_optics(*args):
 
 
 def test_radiating_campaign_changes_worker_count_on_cached_restart(config, source, tmp_path, monkeypatch):
-    cfg = replace(config, cells=128, shelf_redi=True, partial_cell_layers=True,
+    # A coastal strip spans every octant, even with narrow eight-worker patches.
+    monkeypatch.setattr(campaign, "island_height", lambda mesh: 100 * (0.35 - mesh.cell_xyz[:, 2].abs()).clamp_min(0))
+    cfg = replace(config, cells=128, halo=4, shelf_redi=True, partial_cell_layers=True,
                   matched_shelf_momentum=True, ice_ocean_drag="native_edge", ale_dt=120)
     settings = tmp_path / "campaign.yaml"
     settings.write_text(yaml.safe_dump(asdict(cfg)))
@@ -52,9 +55,12 @@ def test_radiating_campaign_changes_worker_count_on_cached_restart(config, sourc
         assert campaign.main(args + ["--output", str(serial)] + end) == 0
         assert campaign.main(args + ["--output", str(distributed), "--resident-coupled", "--coupled-workers", "4",
                                      "--threads", "4", "--stop-after-days", str(60 / campaign.DAY)]) == 0
+        assert json.loads((distributed / "configuration.json").read_text())["halo"] == 4
         # The 60 s call is cached. The 120 s call refreshes both bands.
         assert campaign.main(["--restart", "--output", str(distributed), "--coupled-workers", "8",
-                              "--threads", "8"] + end) == 0
+                              "--threads", "8", "--halo", "2"] + end) == 0
+
+    assert json.loads((distributed / "configuration.json").read_text())["halo"] == 2
 
     def read(folder, seconds):
         return campaign.read_checkpoint(folder / "restarts" / f"restart_{seconds:08d}.nc")

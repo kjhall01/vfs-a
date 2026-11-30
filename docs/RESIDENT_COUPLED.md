@@ -21,6 +21,21 @@ threads: 8
 overlap_dynamics: false
 ```
 
+## Choose a halo width
+
+Add `--halo 2` to the resident campaign or the coupled replay profiler. The number counts complete rings of adjacent cells outside each worker’s owned cells. The default is five. Widths are integers of at least two. Set `halo: 2` in the campaign YAML to reuse a width. An explicit flag overrides the configuration, including on an in-place restart. For example, to resume an existing four-worker run:
+
+```bash
+python -m workflows.coupled.campaign --output runs/earth-upwind-395d-geog40m-4p2t-cp \
+  --restart --resident-coupled --coupled-workers 4 --threads 8 --no-overlap-dynamics --halo 2
+```
+
+To time the width on your machine, run the profiler below twice from the same checkpoint with the same flags and thread budget, changing only `--halo 5` to `--halo 2`. Its startup line shows the realized cell count per worker, including alignment padding.
+
+In a day-145 CPU float64 replay with radiation off, four workers with two threads each owned 1,024 cells apiece. Two rings brought each patch to 1,280 cells including padding. Five rings brought them to 1,632–1,664. Over three 2,400-second physics intervals including a scheduled ALE remap, the two-ring and five-ring runs agreed bitwise in every compared checkpoint tensor and surface exchange field. Mean wall time was 14.96 s with two rings and 17.48 s with five on the Linux test host. One ring changed the atmospheric edge wind by up to 19.1 m/s after one interval.
+
+A separate bounded-Euler regression places a steep vapor front across a worker boundary and forces multiple donor substeps. It checks the limiter is active there, each owned horizontal limiter factor matches serial exactly, and winds, pressure, entropy and water agree with serial at the test tolerances. A restart regression changes four rings to two, changes worker count, and crosses both a cached call and a scheduled radiation refresh using analytic optics. Long climate integrations and production optical-table throughput with two rings remain unverified.
+
 ## Run from the day-145 checkpoint
 
 Set `PYAM21` to the PyAM2.1 checkout, `MESH` to the matching saved mesh, `CHECKPOINT` to the radiation-enabled `restart_12528000.nc`, and `RADIATION_DATA` to the extracted `sea_esf` directory. Run from the VFS checkout with PyAM2.1 importable. This example advances six 1,200-second intervals to day 145 plus two hours. The checkpoint supplies the static geography.
@@ -51,7 +66,7 @@ For a fresh run, supply the matching geography, omit `--resume` and choose an en
 
 ## Partition and output boundaries
 
-Each worker owns 2,048 of the 4,096 cells and the edges whose first endpoint it owns. The workers retain native cell and edge ordering, extend each subdomain by five adjacency rings, and include additional adjacent cells to align the horizontal extent for vectorized CPU kernels. In this case each worker evaluates 2,624 cells. The overlap includes duplicate computation. Each prognostic cell and edge has one owner.
+In the original two-worker example, each worker owns 2,048 of the 4,096 cells and the edges whose first endpoint it owns. The workers retain native cell and edge ordering and extend each subdomain by the requested number of adjacency rings. They can add up to 31 adjacent cells to align the horizontal extent for vectorized CPU kernels. At the default five rings each worker in this example evaluates 2,624 cells. The overlap includes duplicate computation. Each prognostic cell and edge has one owner.
 
 Workers exchange boundary rows after atmospheric Euler stages, during ocean and ice integration, between vertical mixing and GM/Redi substeps, and across the surface exchange. The bounded atmospheric donor decision, ocean carrier retries, GM/Redi funding and ALE deferrals are coordinated between ranks. Runoff uses the global nearest-wet outlet computed at initialization. Local coastal reconstruction uses the full mesh's kinetic wind coefficients. Land prognostics have their own compact row map.
 

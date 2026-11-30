@@ -1,5 +1,9 @@
 # Pass 4 — physical-field workflow
 
+## Configurable coupled halo width
+
+The [halo-width replay and regression tests](RESIDENT_COUPLED.md#choose-a-halo-width) cover a two-ring moisture front straddling an ownership boundary and a radiation-driver restart with analytic optics. A compiled Linux CPU float64 replay from day 145 with four workers, two rings and radiation off also compared against serial. All compared fields matched bitwise for the first two intervals. After scheduled ALE, the sole field difference was ocean temperature times layer thickness (maximum absolute difference 1.392e-9 °C m). Global energy, water and salt inventories matched exactly at every interval. In a same-layout width sweep, two and five rings gave identical fields through ALE.
+
 ## Radiation on resident CPU workers
 
 The resident coastal campaign and profiler accept the same SeaEsfRad table directory as serial. A Linux CPU float64 regression compares an uninterrupted serial run with a four-worker fresh run resumed from NetCDF on eight workers. It covers a cached physics interval and the next scheduled shortwave and longwave refresh. The checkpoint radiation arrays, atmospheric and surface prognostics, and area-weighted external energy agree with serial at the test tolerances. The regression uses geographically varying analytic optical fluxes inside the PyAM2.1 radiation driver. Production optical-table calculations require a local run with the GFDL data. See the [campaign and profiler commands](RESIDENT_COUPLED.md).
