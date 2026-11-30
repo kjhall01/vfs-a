@@ -457,7 +457,7 @@ class GMRedi:
         mass = H.mass_area(before.ocean)
         safe_mass = torch.where(mass > 0, mass, torch.ones_like(mass))
         eddy_h = transported.eddy_h - work / safe_mass
-        partition = getattr(model.ocean, "partition", None)
+        partition = getattr(getattr(model, "ocean", None), "partition", None)
         if partition is not None:
             partition.sync("cell", eddy_h)
         bad = eddy_h < 0

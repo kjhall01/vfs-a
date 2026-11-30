@@ -178,7 +178,7 @@ PRE_UPWIND_HASHES = {
 
 # Exact parent inventory of the integrated CPU workers, ordered transport and
 # subcycled ice drag. None marks a path introduced after d7ec41f.
-COUPLED_WORKERS_TARGET = "a971cc4990bda1530b8aed08a09e3ceb270269f98ba8e60c9f3791ee8f253368"
+COUPLED_WORKERS_TARGET = "ec2709f8b71f4d209e17c8187b535bf8e35133d6cbcc4095d36bdd2072d199df"
 PRE_WORKERS_HASHES = {
     "vfs/atmosphere/bounded_moist.py": "ec081c882b2f4f1fdebb8bc169d6d25b15c1f3e5799bed7f3664395ff7e51814",
     "vfs/atmosphere/bounded_transport.py": "bc19893b389c8d640f8aebfbfa87a8508458d0f1e7533c3a51c041a167866f7b",
