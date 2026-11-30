@@ -1,5 +1,9 @@
 # Pass 4 — physical-field workflow
 
+## Radiation on resident CPU workers
+
+The resident coastal campaign and profiler accept the same SeaEsfRad table directory as serial. A Linux CPU float64 regression compares an uninterrupted serial run with a four-worker fresh run resumed from NetCDF on eight workers. It covers a cached physics interval and the next scheduled shortwave and longwave refresh. The checkpoint radiation arrays, atmospheric and surface prognostics, and area-weighted external energy agree with serial at the test tolerances. The regression uses geographically varying analytic optical fluxes inside the PyAM2.1 radiation driver. Production optical-table calculations require a local run with the GFDL data. See the [campaign and profiler commands](RESIDENT_COUPLED.md).
+
 ## CPU campaign worker counts
 
 The experimental resident campaign exposes 2, 4 and 8 geographic workers. A Linux CPU float64 campaign resumed the day-145 Earth checkpoint with four workers and continued from its on-disk restart with eight. A separate small coupled island replay compared every native checkpoint and exchange field against serial through an ALE event at each worker count. The [local commands and eight-worker numerical result](RESIDENT_COUPLED.md) describe the radiation-off scope.

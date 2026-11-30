@@ -1,4 +1,4 @@
-"""Replay a radiation-off native coastal checkpoint on 2, 4, or 8 persistent CPU ranks."""
+"""Replay a native coastal checkpoint on 2, 4, or 8 persistent CPU ranks."""
 import argparse
 from dataclasses import replace
 from pathlib import Path
@@ -48,11 +48,14 @@ def replay(args):
         cfg = replace(cfg, atmosphere_vertical_momentum=args.atmosphere_vertical_momentum)
     cfg, xyz, mesh_info = c.load_mesh(cfg, args.mesh)
     geography = c.load_geography(args.restart, mesh_sha256=mesh_info["sha256"], xyz=xyz)
-    adapter, initial, receiver, template = c.build(cfg, args.source, None, generator_xyz=xyz,
-                                                   geography=geography, smoke_no_radiation=True)
+    adapter, initial, receiver, template = c.build(cfg, args.source, args.radiation_data, generator_xyz=xyz,
+                                                   geography=geography, smoke_no_radiation=args.radiation_data is None)
     c.check_grid(args.restart, c.grid_coordinates(adapter, initial, receiver, template), c.clock_attrs(adapter))
     payload = c.read_checkpoint(args.restart)
-    payload["air"]["radiation"] = None
+    if args.radiation_data is None:
+        payload["air"]["radiation"] = None
+    elif payload["air"]["radiation"] is None:
+        raise ValueError("supply a radiation-enabled checkpoint for a radiation-on replay")
     c.check_state_layout(payload, c.pack(adapter, initial, receiver, template, None, {}))
     payload["ledger"] = {}
     payload.pop("surface_output", None)
@@ -63,7 +66,7 @@ def replay(args):
     control_times = {n: [] for n in controls}
     states = {n: c.unpack(payload, adapter, receiver, template, None, verified_grid=True)[:2] for n in controls}
     with resident_workers(adapter, receiver, cfg, args.source, geography, payload,
-                          exchange_fields=bool(controls)) as workers:
+                          radiation_data=args.radiation_data, exchange_fields=bool(controls)) as workers:
         workers.warmup()
         if controls:
             for n, (air, sea) in states.items():
@@ -119,6 +122,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("config", "mesh", "restart", "source"):
         parser.add_argument("--"+name, type=Path, required=True)
+    parser.add_argument("--radiation-data", type=Path,
+                        help="enable seasonal radiation with the extracted sea_esf directory (default: radiation off)")
     parser.add_argument("--atmosphere-vertical-momentum", choices=("centered", "upwind"),
                         help="override vertical momentum for every layout")
     parser.add_argument("--compile", action=argparse.BooleanOptionalAction, default=None, help="override compilation in the config")

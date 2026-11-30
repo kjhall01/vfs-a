@@ -493,5 +493,6 @@ After updating source, use a NetCDF checkpoint with `--restart` or `--resume` to
 ## Experimental CPU geographic decomposition
 
 Use `--resident-coupled --coupled-workers 4 --threads 8` for four workers with two threads each
-in a radiation-off coastal campaign. Supported worker counts are 2 (default), 4 and 8. See the [day-145 command, verification
+in a coastal campaign. Supply the usual `--radiation-data` directory for seasonal radiation.
+Supported worker counts are 2 (default), 4 and 8. See the [day-145 command, verification
 and timing comparison](../../docs/RESIDENT_COUPLED.md).

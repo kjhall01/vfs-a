@@ -201,7 +201,7 @@ class CoupledPartition:
         for k in FIELDS:
             self.sync("edge" if k == "u_e" else "cell", getattr(air.atmosphere, k))
         self.sync("cell", air.cloud_fraction)
-        for name, group in (("memory", air.memory), ("surface", air.surface)):
+        for name, group in (("memory", air.memory), ("surface", air.surface), ("radiation", air.radiation)):
             map_state(group, self.sync, ("air", name))
         for value in vars(sea.land).values():
             self.sync("land", value)

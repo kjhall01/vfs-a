@@ -1,6 +1,6 @@
 # Coupled intervals on resident CPU workers
 
-On the experimental branch, the campaign option `--resident-coupled --threads 8` starts two Python processes with four PyTorch threads each. Each worker advances its geographic subdomain through atmospheric dynamics, ocean and ice dynamics, mixing, GM/Redi, eddy dissipation, PyAM2.1 column physics, land, runoff, surface exchange and scheduled ALE. The configuration equivalents are `resident_coupled: true` and `threads: 8`. This path currently supports CPU float64, coastal land and ocean on each patch, native-edge ice drag, and radiation-off physics. GM/Redi uses the shelf operator and ALE uses the partial-cell projection in this mode.
+On the experimental branch, the campaign option `--resident-coupled --threads 8` starts two Python processes with four PyTorch threads each. Each worker advances its geographic subdomain through atmospheric dynamics, ocean and ice dynamics, mixing, GM/Redi, eddy dissipation, PyAM2.1 column physics, land, runoff, surface exchange and scheduled ALE. The configuration equivalents are `resident_coupled: true` and `threads: 8`. This path currently supports CPU float64, coastal land and ocean on each patch, native-edge ice drag, and seasonal PyAM2.1 radiation with the same SeaEsfRad tables as a serial campaign. GM/Redi uses the shelf operator and ALE uses the partial-cell projection in this mode.
 
 ## Choose a local layout
 
@@ -23,7 +23,7 @@ overlap_dynamics: false
 
 ## Run from the day-145 checkpoint
 
-Set `PYAM21` to the PyAM2.1 checkout, `MESH` to the matching saved mesh, and `CHECKPOINT` to `restart_12528000.nc`. Run from the VFS checkout with PyAM2.1 importable. This example advances six 1,200-second intervals to day 145 plus two hours. The checkpoint supplies the static geography.
+Set `PYAM21` to the PyAM2.1 checkout, `MESH` to the matching saved mesh, `CHECKPOINT` to the radiation-enabled `restart_12528000.nc`, and `RADIATION_DATA` to the extracted `sea_esf` directory. Run from the VFS checkout with PyAM2.1 importable. This example advances six 1,200-second intervals to day 145 plus two hours. The checkpoint supplies the static geography.
 
 ```bash
 export OMP_WAIT_POLICY=PASSIVE
@@ -31,17 +31,21 @@ python -m workflows.coupled.campaign \
   --config workflows/coupled/earth_shelf_4096_395d_native_drag.yaml \
   --source "$PYAM21" --mesh "$MESH" --geography "$CHECKPOINT" \
   --resume "$CHECKPOINT" --output day145-halo \
-  --resident-coupled --threads 8 --no-overlap-dynamics \
-  --atmosphere-vertical-momentum upwind --smoke-no-radiation \
+  --resident-coupled --coupled-workers 4 --threads 8 --no-overlap-dynamics \
+  --atmosphere-vertical-momentum upwind --radiation-data "$RADIATION_DATA" \
   --stop-after-days 145.08333333333334 --verbose
 ```
 
-An explicit radiation-off `--resume` into a new directory discards the saved radiation cache and logs the change. Smoke runs allow up to one simulated day from the segment start. To continue this example in place for another two hours:
+Workers compute radiation using their local cell positions and climatology sampling boxes. Each keeps the serial SW/LW call schedule, the saved native heating and fluxes, and solar-zenith data. Checkpoints assemble the owned radiation rows in global cell order and retain both alarm counters. An in-place restart recovers the table path from the manifest and redistributes the cache for the requested worker count.
+
+To continue this example in place for another two hours:
 
 ```bash
 python -m workflows.coupled.campaign --output day145-halo --restart \
   --stop-after-days 145.16666666666666 --verbose
 ```
+
+For an intentional radiation-off test, omit `--radiation-data` and pass `--smoke-no-radiation`. This limits the segment to one simulated day. Radiation-on resumes require a radiation-enabled checkpoint.
 
 For a fresh run, supply the matching geography, omit `--resume` and choose an end time within the first day. The driver writes native snapshots and restarts, diagnostic records, and configured surface averages. If a worker exits during the integration, the driver recovers the most recent completed disk checkpoint.
 
@@ -55,7 +59,7 @@ The parent receives the interval ledger and owned surface fields for averaging. 
 
 ## Compare layouts using one local checkpoint
 
-From the checkout, in your VFS environment, set `PYAM21`, `MESH`, and `CHECKPOINT` as above. Each profiler invocation starts from the supplied NetCDF file, warms the workers and serial control, then compares against a serial run with the same total thread budget. It prints mean seconds per interval, simulated years per day and speedup. Verification gathers are outside the timer. The profiler uses radiation-off column physics and writes no campaign output. On a Mac, start with the CPU eager path below. Remove `--no-compile` to use the preset's compilation setting for a separate comparison.
+From the checkout, in your VFS environment, set `PYAM21`, `MESH`, and `CHECKPOINT` as above. Each profiler invocation starts from the supplied NetCDF file, warms the workers and serial control, then compares against a serial run with the same total thread budget. It prints mean seconds per interval, simulated years per day and speedup. Verification gathers are outside the timer. The profiler writes no campaign output. With `--radiation-data "$RADIATION_DATA"` it compares seasonal radiation, including checkpointed cache fields and clocks. Omitting this option reproduces the radiation-off benchmark. On a Mac, start with the CPU eager path below. Remove `--no-compile` to use the preset's compilation setting for a separate comparison.
 
 ```bash
 export OMP_WAIT_POLICY=PASSIVE

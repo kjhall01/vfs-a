@@ -1266,7 +1266,7 @@ def main(argv=None):
     parser.add_argument("--overlap-dynamics", action=argparse.BooleanOptionalAction, default=None,
                         help="Run CPU atmosphere and ocean dynamics concurrently before surface exchange")
     parser.add_argument("--resident-coupled", action=argparse.BooleanOptionalAction, default=None,
-                        help="Advance the complete radiation-off coastal interval on persistent CPU workers")
+                        help="Advance the complete coastal interval on persistent CPU workers")
     parser.add_argument("--coupled-workers", type=int, choices=(2, 4, 8),
                         help="number of geographic workers with --resident-coupled (default 2); --threads is the total")
     parser.add_argument("--resident-atmosphere", action=argparse.BooleanOptionalAction, default=None,
@@ -1342,8 +1342,8 @@ def main(argv=None):
     if args.coupled_workers is not None and not config.resident_coupled:
         parser.error("--coupled-workers requires --resident-coupled or resident_coupled: true in the config")
     if config.resident_coupled:
-        if not args.smoke_no_radiation or args.energy_trace:
-            parser.error("--resident-coupled supports --smoke-no-radiation without serial energy tracing")
+        if args.energy_trace:
+            parser.error("--resident-coupled does not support serial energy tracing")
         if not (args.geography or args.island or args.restart):
             parser.error("--resident-coupled requires coastal geography or --island")
     end = (
@@ -1629,7 +1629,7 @@ def main(argv=None):
                               height_m=island_height(adapter.model.mesh).numpy())
             local = replace(config, resident_coupled=False, threads=config.threads // config.coupled_workers)
             return resident_workers(adapter, receiver, local, args.source, static,
-                                    pack(adapter, a, receiver, water, identity, {}))
+                                    pack(adapter, a, receiver, water, identity, {}), radiation_data=args.radiation_data)
 
         def materialize(pool):
             state = pool.gather()

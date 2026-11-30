@@ -1,4 +1,4 @@
-"""Lifetime and output boundary for the multiprocess radiation-off coastal experiment."""
+"""Lifetime and output boundary for the multiprocess coastal campaign."""
 from contextlib import contextmanager
 from dataclasses import replace
 from io import BytesIO
@@ -16,13 +16,13 @@ from workflows.coupled.resident import CoupledPartition, coupled_patches, map_st
 
 
 @torch.no_grad()
-def worker(rank, control, exchange, cfg, source, startup, counts, exchange_fields):
+def worker(rank, control, exchange, cfg, source, radiation_data, startup, counts, exchange_fields):
     try:
         torch.set_num_interop_threads(1)
         patch, rows, geography, payload, runoff, shelf, drop = pickle.loads(startup)
         del startup
-        adapter, _, receiver, template = c.build(cfg, source, None, mesh=patch, geography=geography,
-                                                 smoke_no_radiation=True)
+        adapter, _, receiver, template = c.build(cfg, source, radiation_data, mesh=patch, geography=geography,
+                                                 smoke_no_radiation=radiation_data is None)
         air, sea, _ = c.unpack(payload, adapter, receiver, template, None, verified_grid=True)
         del payload, template
         flux = {}
@@ -102,10 +102,11 @@ def assembled(parts, shards):
 
 
 @contextmanager
-def resident_workers(adapter, receiver, cfg, source, geography, payload, *, exchange_fields=False):
+def resident_workers(adapter, receiver, cfg, source, geography, payload, *, radiation_data=None, exchange_fields=False):
     """Start from a global checkpoint once. Steps are rank-to-rank until gather is requested."""
-    if adapter.radiation is not None or payload["air"]["radiation"]:
-        raise ValueError("resident coupled replay currently supports radiation-off columns")
+    radiating = radiation_data is not None
+    if (adapter.radiation is not None) != radiating or bool(payload["air"]["radiation"]) != radiating:
+        raise ValueError("worker radiation tables, parent driver and checkpoint radiation mode must agree")
     if cfg.ice_ocean_drag != "native_edge":
         raise ValueError("resident coupled replay requires native_edge drag; midpoint uses a global CG solve")
     if cfg.overlap_dynamics or cfg.resident_atmosphere or cfg.continuity_halo:
@@ -145,7 +146,7 @@ def resident_workers(adapter, receiver, cfg, source, geography, payload, *, exch
             # tensor at spawn. Only the reusable exchange buffer is shared.
             startup = pickle.dumps((patch, rows, geo, local, runoff, shelf,
                                     catchment.runoff_drop[rows["land"].ids]), protocol=pickle.HIGHEST_PROTOCOL)
-            process = ctx.Process(target=worker, args=(rank, child, exchange, cfg_local, source,
+            process = ctx.Process(target=worker, args=(rank, child, exchange, cfg_local, source, radiation_data,
                                                       startup, counts, exchange_fields))
             process.start()
             child.close()
