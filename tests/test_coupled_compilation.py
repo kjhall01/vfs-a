@@ -24,10 +24,11 @@ def isolated_compiler_cache():
     torch.compiler.reset()
 
 
-def capture_only(adapter, receiver, *, enabled=False):
+def capture_only(adapter, receiver, *, enabled=False, fixed_mesh_transport=False):
     # Full-graph Dynamo capture in ordinary CI; native codegen is exercised by
     # the separately recorded installed-wheel qualification/benchmark driver.
-    return configure_compilation(adapter, receiver, enabled=enabled, backend='eager')
+    return configure_compilation(adapter, receiver, enabled=enabled, backend='eager',
+                                 fixed_mesh_transport=fixed_mesh_transport)
 
 
 def radiating(nml, model, data_dir, **kwargs):
@@ -72,11 +73,13 @@ def test_compiled_shared_mesh_retains_adjoint_pairs(source, config):
     torch.testing.assert_close(left, right, rtol=2e-13, atol=1e-2)
 
 
-def test_full_coupling_capture_radiation_cache_and_bitwise_restart(source, config):
+@pytest.mark.parametrize("fixed_mesh", [False, True])
+def test_full_coupling_capture_radiation_cache_and_bitwise_restart(source, config, fixed_mesh):
     with patch('workflows.pyam21.radiation.build_radiation', radiating):
         a0, air0, r0, sea0 = c.build(config, source, Path('synthetic'))
         with patch.object(c, 'configure_compilation', capture_only):
-            a1, air1, r1, sea1 = c.build(replace(config, compile=True), source, Path('synthetic'))
+            a1, air1, r1, sea1 = c.build(replace(config, compile=True, fixed_mesh_transport=fixed_mesh),
+                                         source, Path('synthetic'))
     identity = c.fingerprint(replace(config, compile=True), a1, {}, False)
     with torch.no_grad():
         for _ in range(3):  # fresh optics, cache hit, fresh optics

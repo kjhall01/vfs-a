@@ -18,6 +18,21 @@ radiation-off full-ocean run completes two days at the requested timesteps.
 This does not establish year-long or real-radiation stability. See the
 [debugging evidence and remaining limits](../../verification/atmosphere/pyam21/campaign/momentum-map/README.md).
 
+## CPU workers, ordered transport and sea-ice drag
+
+A coastal CPU campaign can opt into the three features together. For example,
+append these flags to a fresh or restarted native-edge ice-drag campaign:
+
+```bash
+--resident-coupled --coupled-workers 4 --threads 8 --halo 2 --no-overlap-dynamics \
+  --compile --fixed-mesh-transport --ice-stress-substeps 8
+```
+
+The workers share the eight-thread budget. Ordered gathers replace the
+atmospheric bounded-transport scatter reductions when enabled. Ice stress substeps
+count per physics interval. The [resident worker guide](../../docs/RESIDENT_COUPLED.md)
+and [thin-ice replay](../../docs/ICE_STRESS_SUBSTEPS.md) describe the tested configurations.
+
 ## Vertical transport of atmospheric momentum
 
 Set `atmosphere_vertical_momentum: upwind` in the campaign YAML for first-order
@@ -489,3 +504,10 @@ writes the pre-ALE ocean input and a result report, not a production restart.
 It fails if the interval needs a fresh optics call; cached fields are never
 extended past their scheduled refresh. `--compile` is available for comparison.
 After updating source, use a NetCDF checkpoint with `--restart` or `--resume` to continue on the original grid.
+
+## Experimental CPU geographic decomposition
+
+Use `--resident-coupled --coupled-workers 4 --threads 8` for four workers with two threads each
+in a coastal campaign. Supply the usual `--radiation-data` directory for seasonal radiation.
+Supported worker counts are 2 (default), 4 and 8. See the [day-145 command, verification
+and timing comparison](../../docs/RESIDENT_COUPLED.md).

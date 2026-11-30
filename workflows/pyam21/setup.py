@@ -70,6 +70,7 @@ def example(
     climatology_width_degrees=1.0,
     start=(2000, 1, 1, 0, 0, 0),
     mesh_options=None,
+    mesh=None,
     surface_height_m=None,
     namelist_overrides=None,
     device="cpu",
@@ -109,9 +110,10 @@ def example(
         )
     for group, values in (namelist_overrides or {}).items():
         nml.setdefault(group, {}).update(values)
-    mesh = VoronoiMesh(
-        n_cells=cells, **({"lloyd_iters": 0, "verbose": False} | (mesh_options or {}))
-    )
+    if mesh is None:
+        mesh = VoronoiMesh(
+            n_cells=cells, **({"lloyd_iters": 0, "verbose": False} | (mesh_options or {}))
+        )
     if not 0.0 < top_pressure_pa < _SEA_LEVEL_PRESSURE:
         raise ValueError("top_pressure_pa must lie between 0 and reference surface pressure")
     A, B = make_hybrid_coefficients(levels, p_top=top_pressure_pa)

@@ -1,5 +1,35 @@
 # Pass 4 — physical-field workflow
 
+## Configurable coupled halo width
+
+The [halo-width replay and regression tests](RESIDENT_COUPLED.md#choose-a-halo-width) cover a two-ring moisture front straddling an ownership boundary and a radiation-driver restart with analytic optics. A compiled Linux CPU float64 replay from day 145 with four workers, two rings and radiation off also compared against serial. All compared fields matched bitwise for the first two intervals. After scheduled ALE, the sole field difference was ocean temperature times layer thickness (maximum absolute difference 1.392e-9 °C m). Global energy, water and salt inventories matched exactly at every interval. In a same-layout width sweep, two and five rings gave identical fields through ALE.
+
+## Radiation on resident CPU workers
+
+The resident coastal campaign and profiler accept the same SeaEsfRad table directory as serial. A Linux CPU float64 regression compares an uninterrupted serial run with a four-worker fresh run resumed from NetCDF on eight workers. It covers a cached physics interval and the next scheduled shortwave and longwave refresh. The checkpoint radiation arrays, atmospheric and surface prognostics, and area-weighted external energy agree with serial at the test tolerances. The regression uses geographically varying analytic optical fluxes inside the PyAM2.1 radiation driver. Production optical-table calculations require a local run with the GFDL data. See the [campaign and profiler commands](RESIDENT_COUPLED.md).
+
+## CPU campaign worker counts
+
+The experimental resident campaign exposes 2, 4 and 8 geographic workers. A Linux CPU float64 campaign resumed the day-145 Earth checkpoint with four workers and continued from its on-disk restart with eight. A separate small coupled island replay compared every native checkpoint and exchange field against serial through an ALE event at each worker count. The [local commands and eight-worker numerical result](RESIDENT_COUPLED.md) describe the radiation-off scope.
+
+## Ordered atmospheric transport on CPU
+
+Enable the experimental CPU path with `--compile --fixed-mesh-transport` or
+`compile: true` and `fixed_mesh_transport: true` in the campaign configuration.
+The topology lookup belongs to the model and is rebuilt from its mesh at startup.
+The compiled gather uses fixed shapes for two- and four-channel CP transfers.
+It sums directed fluxes and positive outgoing correction demands in edge order,
+including the vertical links in each endpoint pass. Generic graphs retain the
+indexed-add implementation. Use `--no-fixed-mesh-transport` for an A/B comparison.
+
+A Linux CPU float64 replay from day 145 used 4,096 cells, eight threads, the
+existing nine compiled regions and no radiation or output I/O. Three consecutive
+20-minute intervals took 26.36 s with indexed additions and 24.92 s with the
+gathers after warm-up. The gather was faster in two of three individual intervals.
+All checkpoint tensors compared exactly after each interval, as did the global
+energy, water and salt inventories. These short forward timings cover one host.
+The default path passed 142 corrected-Gibbs and 93 dry portable fixture comparisons.
+
 ## Full-column atmospheric upwinding
 
 The coupled campaign exposes `atmosphere_vertical_momentum: upwind` through
@@ -2110,3 +2140,8 @@ See the [repair and restart guide](../workflows/coupled/VAPOR_CORRECTION.md).
 ## Extending the Earth pilot through day 395
 
 A small float64 CPU campaign resumed with the source identity from PR #124 and a horizon extended from 30 to 395 days. At equal elapsed time its prognostics, physics memory and cumulative ledger were bitwise equal to an uninterrupted control. The resume tests rejected a shorter horizon and a change to the atmospheric timestep. Two coupled steps with prescribed radiation crossed January 1 of the second model year. The upstream orbital phase at day 395 matched day 30. These are short restart and calendar checks.
+
+## Geographic decomposition of the coupled campaign
+
+The experimental CPU mode, day-145 serial comparisons and restart validation
+are documented in [Coupled intervals on two resident CPU workers](RESIDENT_COUPLED.md).

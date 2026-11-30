@@ -176,6 +176,45 @@ PRE_UPWIND_HASHES = {
 }
 
 
+# Exact parent inventory of the integrated CPU workers, ordered transport and
+# subcycled ice drag. None marks a path introduced after d7ec41f.
+COUPLED_WORKERS_TARGET = "a971cc4990bda1530b8aed08a09e3ceb270269f98ba8e60c9f3791ee8f253368"
+PRE_WORKERS_HASHES = {
+    "vfs/atmosphere/bounded_moist.py": "ec081c882b2f4f1fdebb8bc169d6d25b15c1f3e5799bed7f3664395ff7e51814",
+    "vfs/atmosphere/bounded_transport.py": "bc19893b389c8d640f8aebfbfa87a8508458d0f1e7533c3a51c041a167866f7b",
+    "vfs/atmosphere/conservative.py": "e686f56e320ced983c6c1ef77477285b2250ebc15191987a938613eb4db6d811",
+    "vfs/atmosphere/continuity_halo.py": None,
+    "vfs/atmosphere/fixed_mesh_transport.py": None,
+    "vfs/ice/ocean_ice.py": "22ff28aef59bf2b9fd4574b5b487fa9742872bc17a534e4bd693c03d045938b3",
+    "vfs/ice/snow.py": "37afe984312b1114e488da20e0b8073701f0fe4c550cf7f4177cbb1bfcea9d37",
+    "vfs/ocean/mixing/lagged.py": "f56e4f3489cfb1bf9133e2ffcbc42bc3ab4817bd5fe6f4149d7818231e77f0cc",
+    "vfs/ocean/temperature/eddy.py": "b97f9110c33b9b62527cf34431a607709a221bead066ff00d854480ecf2e45bd",
+    "vfs/ocean/temperature/eddy_energy.py": "80d536af4e41e9deda7babc0118eda53b66f57d8dee5a0b3a1478c4f6721c162",
+    "workflows/coupled/campaign.py": "298322ce3978cee224ebbb2d8c50df6594aee92dd727ee9537c22a287b6c2c75",
+    "workflows/coupled/compilation.py": "5d82b503eb37b5cf0b6881360957aed002d06cb87931bb51e7250dfdb6bf08f4",
+    "workflows/coupled/driver.py": "20134f90bb1cce6f7fa5f07d1fabc3ca5a7b8090570d9b8a7494aa03a6846f73",
+    "workflows/coupled/ice_temperature.py": "d45cd4867db8198f4d3e34afa3897d815e8f06a22a5566d8ec7695a57df7bf1f",
+    "workflows/coupled/land.py": "a3836c631e5aef308f7d1fd5c7d7662e9ef84ad38b2d5d399cf4c3c1a624c77d",
+    "workflows/coupled/ocean_ice.py": "22beb1ff5e98a89c1d750a6a2d1a6366c19533a140d5556d6300104895f0fb67",
+    "workflows/coupled/partition_routes.py": None,
+    "workflows/coupled/resident.py": None,
+    "workflows/coupled/resident_run.py": None,
+    "workflows/coupled/restart_compat.py": "c503d5cb9842c89c73c00893ce70a950b5092c1253f2e1b3821a684e838e2ca8",
+    "workflows/coupled/surface_output.py": "f8a5fcb1b776f9f9deb66b8d653b7ea060f9ee14a169e45072556e3a0f1db447",
+    "workflows/momentum.py": "0efc0b3007a29aa14a3f1d3a786e4b5c3886e33800d368a314e18ef672df998b",
+    "workflows/pyam21/adapter.py": "0057003e53ede447131866a21c19588614e43caa2320180a785fe50651f22993",
+    "workflows/pyam21/dynamics.py": "9b1c5a3257796889aa9ce2ba85d8b65400f84992579cea584a6c7907ceb8f7ca",
+    "workflows/pyam21/resident.py": None,
+    "workflows/pyam21/setup.py": "7b852cf9f3120fb82ef94216a6d88bd9b5182669e5512ddcfd60c18be850e8a0",
+    "workflows/pyam21/surface.py": "0f38b39a72e3ec377762a582024ef119e793ba67708bbd42246af50b4b19bee3",
+    "workflows/pyam21/vapor.py": "e4431e64274b8ccbcb1ba749ff5a5b414c6895b772107852765990af3863112b",
+}
+
+
+def pre_workers_sources(current):
+    return {k: v for k, v in (current | PRE_WORKERS_HASHES).items() if v is not None}
+
+
 def pre_output_sources(current):
     parent = current.copy()
     for name in ("workflows/coupled/continuation.py", "workflows/coupled/surface_output.py"):
@@ -279,6 +318,12 @@ def verify_compatible_source_delta(old_hashes, current_hashes):
     if verifier not in current_hashes:
         raise ValueError("missing compatible restart verifier in current source manifest")
     target = _without_verifier_digest(current_hashes)
+    if target == COUPLED_WORKERS_TARGET:
+        parent = pre_workers_sources(current_hashes)
+        if _without_verifier_digest(parent) != UPWIND_MOMENTUM_TARGET:
+            raise ValueError("coupled workers restart parent differs from the audited revision")
+        prior = verify_compatible_source_delta(old_hashes, parent)
+        return {**prior, "coupled_workers_configurable": True}
     if target == UPWIND_MOMENTUM_TARGET:
         parent = {**current_hashes, **PRE_UPWIND_HASHES}
         if _without_verifier_digest(parent) != CAMPAIGN_CLI_TARGET:

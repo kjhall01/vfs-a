@@ -9,7 +9,7 @@ from pyam21.constants import CP_AIR, HLV, HLF
 VAPOR_EPSILON = 1e-12
 
 
-def restore_positive_vapor(temperature, tracers, out, dt, *, dp=None):
+def restore_positive_vapor(temperature, tracers, out, dt, *, dp=None, partition=None):
     """Return corrected copies and a sparse ledger, or the original objects.
 
     The adapter first validates the upstream endpoint/tendency agreement and
@@ -23,7 +23,7 @@ def restore_positive_vapor(temperature, tracers, out, dt, *, dp=None):
     defect. The small AM2 cooling roundoff is reported separately.
     """
     indices = (tracers[..., 0] <= 0).nonzero()
-    if indices.numel() == 0:
+    if indices.numel() == 0 and partition is None:
         return temperature, tracers, out, None
     cell, level = indices.unbind(-1)
     old_q = tracers[cell, level]
@@ -35,7 +35,11 @@ def restore_positive_vapor(temperature, tracers, out, dt, *, dp=None):
         available.new_full(available.shape, VAPOR_EPSILON),
         8 * torch.finfo(available.dtype).eps * available,
     )
-    if dp is not None and ((old_q[:, 0] < 0) | (available < requested)).any():
+    shortfall = (old_q[:, 0] < 0) | (available < requested)
+    redistribute = partition.any_rank(shortfall[partition.owned[cell]].any()) if partition else shortfall.any()
+    if indices.numel() == 0:
+        return temperature, tracers, out, None
+    if dp is not None and redistribute:
         return redistribute_column_vapor(temperature, tracers, out, dt, dp, indices)
     if (old_q[:, 0] < 0).any():
         raise ValueError("negative-vapor redistribution requires layer pressure thickness")

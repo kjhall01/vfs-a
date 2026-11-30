@@ -374,6 +374,7 @@ class SnowOceanIce:
         stage_callback=None,
         dynamics_integrator="ssprk3",
         apply_mixing=True,
+        apply_drag=True,
         retry_carrier=False,
     ):
         """Full moving ocean/ice/snow step; reports all applied boundary energy."""
@@ -414,11 +415,12 @@ class SnowOceanIce:
         state, q0, melt0 = self.phase_step(state, 0.5 * dt, flux(state))
         if stage_callback is not None:
             stage_callback("phase_half_0", state, q0)
-        coupled, _ = self.coupled.drag_step(state.coupled, 0.5 * dt)
-        state = replace(state, coupled=coupled)
-        if stage_callback is not None:
-            drag_label = "native_edge_drag" if self.coupled.drag_scheme == "native_edge" else "implicit_drag"
-            stage_callback(f"{drag_label}_half_0", state, 0.0)
+        if apply_drag:
+            coupled, _ = self.coupled.drag_step(state.coupled, 0.5 * dt)
+            state = replace(state, coupled=coupled)
+            if stage_callback is not None:
+                drag_label = "native_edge_drag" if self.coupled.drag_scheme == "native_edge" else "implicit_drag"
+                stage_callback(f"{drag_label}_half_0", state, 0.0)
         from vfs.ocean.transport import CarrierOutflowError
 
         options = dict(wind_velocity=wind_velocity, drag=False, integrator=dynamics_integrator)
@@ -449,10 +451,11 @@ class SnowOceanIce:
         mixing = None
         if apply_mixing:
             state, mixing = self.mixing_step_with_report(state, dt, stage_callback=stage_callback)
-        coupled, _ = self.coupled.drag_step(state.coupled, 0.5 * dt)
-        state = replace(state, coupled=coupled)
-        if stage_callback is not None:
-            stage_callback(f"{drag_label}_half_1", state, 0.0)
+        if apply_drag:
+            coupled, _ = self.coupled.drag_step(state.coupled, 0.5 * dt)
+            state = replace(state, coupled=coupled)
+            if stage_callback is not None:
+                stage_callback(f"{drag_label}_half_1", state, 0.0)
         state, q1, melt1 = self.phase_step(state, 0.5 * dt, flux(state))
         if stage_callback is not None:
             stage_callback("phase_half_1", state, q1)

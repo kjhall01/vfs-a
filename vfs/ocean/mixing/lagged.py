@@ -296,9 +296,11 @@ class LaggedClosure(PathWorkClosure):
         if (column.abs()>tol).any():raise FloatingPointError('coupled full-H closure failed')
         stol=512*torch.finfo(h.dtype).eps*(area*initial_entropy.abs()).sum(-1).clamp_min(1)
         if (entropy < -stol).any():raise ValueError('coupled update decreases column entropy')
+        partition = getattr(ocean, "partition", None)
+        owned = partition.owned if partition else slice(None)
         report=CoupledReport(trial_evaluations,h.new_zeros(()),budget_error,column.sum(),column,exchange.sum(-1),work,flux,tflux,heat,entropy,actual_residual,reconstruction,
             {'limited_pairs':limited.sum().to(h.dtype),'semi_trials':h.new_tensor(trial_evaluations),
-             'limited_interfaces':((scalar_scale < 1) & (scalar_g > 0)).sum().to(h.dtype),'deferred_columns':deferred.sum().to(h.dtype),
+             'limited_interfaces':((scalar_scale < 1) & (scalar_g > 0))[owned].sum().to(h.dtype),'deferred_columns':deferred[owned].sum().to(h.dtype),
              'minimum_fraction':scalar_scale.min() if scalar_scale.numel() else h.new_ones(())})
         return end,h*final,report,final_physical
 
@@ -312,6 +314,8 @@ class SubcycledLaggedClosure(LaggedClosure):
     def apply(self,ocean,state,tke_h,dt):
         reports=[];physical=None
         for _ in range(self.substeps):
+            if partition := getattr(ocean, "partition", None):
+                partition.sync_mixing(state, tke_h)
             state,tke_h,r,physical=self._apply(ocean,state,tke_h,dt/self.substeps,
                 physical=physical if self.fast_thermodynamics else None)
             reports.append(r)
