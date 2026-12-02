@@ -76,27 +76,6 @@ boundaries. Both centered and pole-sampled datasets are supported as described
 below. Missing values are not filled or skipped. `LatLonGrid` remains available
 for existing regridding layouts.
 
-Run `python -I examples/equiangular.py` for integral, adjoint and refinement
-measurements, including polar errors. Tests cover CPU float64 algebra, spherical
-harmonics and field-value gradients; they do not qualify GPU execution or complete
-model rollouts. Geometry is prescribed rather than differentiable.
-
-## Measured refinement
-
-For q = cos(latitude) cos(longitude), the exact scalar Laplacian is −2q/R².
-The example reports error multiplied by R², making these values dimensionless:
-
-| Grid | Area-weighted RMS error | Maximum error in polar rows |
-| --- | ---: | ---: |
-| 16 × 32 | 0.00652093 | 0.0475606 |
-| 32 × 64 | 0.00178220 | 0.0243518 |
-| 64 × 128 | 0.000479829 | 0.0122478 |
-| 128 × 256 | 0.000127905 | 0.00613292 |
-
-This case approaches second-order area-weighted convergence, but polar-row
-maximum error decreases only at approximately first order. Conservative identities
-are not a guarantee of uniformly second-order pointwise accuracy near the poles.
-
 ## Curl and wind-stress curl
 
 `curl(east, north)` computes outward circulation per dual-cell area from the
@@ -229,14 +208,6 @@ midpoints. `div_from_collocated` applies the matched divergence; default
 `curl_from_collocated` additionally uses conservative dual-to-cell averaging.
 These operations smooth the input. They preserve the discrete global flux and
 circulation budgets, not kinetic energy or pointwise extrema.
-
-`tools/qualify_equiangular.py` measures analytic degree-one axial/tilted and
-degree-two vector fields on both latitude layouts at four resolutions. It
-reports area-weighted RMS, interior maximum, endpoint maximum, and maximum
-above 75° latitude for divergence, curl and linearly scaled stress curl.
-Results and interpretation are in [the qualification report](EQUIANGULAR_VALIDATION.md).
-The references are analytic point values: cap-averaged diagnostic outputs also
-include a representation error relative to a polar point reference.
 
 Run `python -I examples/equiangular_dataset.py` for a synthetic ERA5-style case,
 or pass `--file data.nc --u u10 --v v10`. This explicit xarray boundary preserves

@@ -15,7 +15,6 @@
 | Optional external AM2 column physics | [PyAM21 workflow and energy-audit scope](../workflows/pyam21/README.md) |
 | Stratified ocean and vertical remapping | [Ocean API](OCEAN_INTEGRATION.md) |
 | Prescribed ocean freshwater and heat exchange | [Surface exchange](OCEAN_SURFACE_EXCHANGE.md) |
-| Coupled ocean–ice–snow freshwater and runoff | [Research freshwater boundary](../validation/sea_ice/FRESHWATER.md) |
 | Ocean radiation and prescribed heating | [Surface heating](OCEAN_RADIATION.md) |
 | Ocean wind stress and bottom drag | [Boundary stress](OCEAN_BOUNDARY_STRESS.md) |
 | Optional prognostic ocean turbulence | [TKE closure](OCEAN_TKE.md) |
@@ -26,16 +25,8 @@
 | Modules and dependencies | [Package structure](PACKAGE_OWNERSHIP.md) |
 | Bounded moist numerical operations | [Step reading guide](BOUNDED_MOIST_READING_GUIDE.md) |
 
-## Checking results
+## Development
 
-[Verification](../verification/README.md) distinguishes regression checks from
-physical accuracy measurements. [Ocean verification](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/README.md)
-covers transport, balance, waves and remapping. The [portable regression policy](PORTABLE_REGRESSION.md)
-defines the fixture comparison budgets. [Contributing](../CONTRIBUTING.md) gives
-installed-wheel test commands.
-
-Dated results, proposals and source provenance are indexed in [historical records](HISTORY.md).
-They describe particular configurations; the guides above describe the package API.
-
-The [equiangular dataset qualification](EQUIANGULAR_VALIDATION.md) covers
-cell-centered and pole-sampled coordinates, vector diagnostics and polar errors.
+Run the installed-wheel tests as described in [Contributing](../CONTRIBUTING.md).
+The [regression policy](PORTABLE_REGRESSION.md) describes the numerical comparisons.
+For coupled parallel runs, see [CPU workers and halos](RESIDENT_COUPLED.md).

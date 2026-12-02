@@ -3,7 +3,6 @@
 import argparse
 import csv
 from dataclasses import replace
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -161,10 +160,6 @@ def run(args):
         },
         restart_fingerprint=adapter.fingerprint,
         torch=torch.__version__,
-        workflow_sha256={
-            str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in (ROOT / "workflows").rglob("*.py")
-        },
     )
     (args.output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(
@@ -172,14 +167,13 @@ def run(args):
             {
                 k: v
                 for k, v in summary.items()
-                if k not in ("workflow_sha256", "radiation")
+                if k != "radiation"
             },
             indent=2,
         )
     )
 
 
-ROOT = Path(__file__).resolve().parents[2]
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--source", type=Path, required=True)

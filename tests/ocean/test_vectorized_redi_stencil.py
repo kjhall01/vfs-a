@@ -6,9 +6,6 @@ import sys
 import pytest
 import torch
 
-sys.path.insert(
-    0, str(Path(__file__).resolve().parents[2] / "validation/temperature_coordinate")
-)
 from vfs.ocean.temperature.eddy import GMRedi, _RediGradient
 
 

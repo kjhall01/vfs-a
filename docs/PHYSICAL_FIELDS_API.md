@@ -113,10 +113,3 @@ solver promotion, phase adjustment, precipitation or column physics is added.
 
 For the implementation call sequence and ledger/heat units, see the
 [bounded moist reading guide](BOUNDED_MOIST_READING_GUIDE.md).
-
-The module now supports explicit state conversion and configurable existing
-steppers; see [ownership, movement and checkpoint requirements](MOIST_MODULE_API.md).
-Diagnostic gradients remain supported. The separate
-[allclose fix and one-step derivative checks](BOUNDED_GRADIENT_LIMITATION.md)
-remove the documented tensor-atol failure; limiter switches remain nonsmooth.
-Removing no_grad from a forward example does not establish rollout support.

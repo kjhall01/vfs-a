@@ -148,12 +148,7 @@ def test_one_step_gradient_and_no_forward_autograd(mesh, monkeypatch):
 
 
 def test_independent_vertical_integral_and_fixed_content_gradients(mesh):
-    import importlib.util
-    from pathlib import Path
-    path = Path(__file__).parents[2]/'tools/verify_ocean_jmd95.py'
-    spec = importlib.util.spec_from_file_location('jmd95_probe',path)
-    probe = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(probe)
+    import jmd95_reference as probe
     _,original = case(mesh)
     h,th,sh = [getattr(original,k).clone().requires_grad_() for k in ('h','temp_h','salt_h')]
     state=original.with_tensors(original.u_e,h,th,sh,original.tracer_h)

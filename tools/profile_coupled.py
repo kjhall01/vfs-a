@@ -4,10 +4,7 @@ Profiles the REAL campaign.advance() path: bounded moist dynamics, moving
 ocean/ice/snow, TKE mixing, GM/Redi, full PyAM21 column physics and reciprocal
 surface exchange, optional SeaEsfRad optics, post-exchange ice and ALE.
 
-This file lives under tools/, NOT workflows/, validation/ or vfs/, so adding
-it does not alter the numerical source hash used by campaign restart validation.
-Only this driver is instrumented; the reference model and physical ledgers are
-not modified. For reproducible CPU timing prefer fixed threads and float64.
+For reproducible CPU timing use a fixed thread count and precision.
 
 Examples:
   python -u -I tools/profile_coupled.py --config ... --mesh ... --source ... \\
@@ -15,8 +12,7 @@ Examples:
       --set ocean_dt=1200 --set ocean_dynamics_integrator=ssprk43 \\
       --set radiation_dt=4800 --set ale_dt=4800
 
-  Add --resume /path/to/restart.pt ONLY for an exact matching source, config,
-  runtime, radiation-data and mesh fingerprint.
+  Pass --resume /path/to/restart.nc to profile an existing model state.
 """
 from __future__ import annotations
 
@@ -548,9 +544,7 @@ def run_profile(
 
 
 def _config(args):
-    data = yaml.safe_load(args.config.read_text())
-    if not isinstance(data, dict):
-        raise ValueError("configuration must be a YAML/JSON dictionary")
+    data = c.read_config(args.config)
     for setting in args.set:
         if "=" not in setting:
             raise ValueError(f"--set expects KEY=VALUE: {setting}")
@@ -584,7 +578,7 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, required=True,
                         help="New/empty output folder (never overwrites campaign data)")
     parser.add_argument("--resume", type=Path,
-                        help="Use exactly matching source/config/runtime checkpoint; fail closed")
+                        help="Start from a checkpoint on the same grid and state layout")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                         help="Override any CampaignConfig field; repeat for each change")
     parser.add_argument("--device", choices=("cpu", "mps", "cuda", "cuda:0"))
@@ -623,17 +617,21 @@ def main(argv=None):
             )
             adapter.campaign_mesh_sha256 = mesh.get("sha256")
             fingerprint = c.fingerprint(
-                config, adapter, c.source_hashes(),
+                config, adapter,
                 args.smoke_no_radiation, mesh.get("sha256"),
             )
             init_wall = time.perf_counter() - start
             ledger = None
             if args.resume is not None:
                 payload = c.read_checkpoint(args.resume)
-                air, sea, ledger = c.unpack(
-                    payload, adapter, receiver, sea, fingerprint
-                )
-                print(f"Strictly matched restart at day {air.time_seconds / c.DAY:.5f}",
+                native = args.resume.suffix == ".nc"
+                if native:
+                    c.check_grid(args.resume, c.grid_coordinates(adapter, air, receiver, sea), c.clock_attrs(adapter))
+                    c.check_state_layout(payload, c.pack(adapter, air, receiver, sea, fingerprint, {}))
+                    if bool(payload["air"]["radiation"]) != bool(air.radiation):
+                        raise ValueError("incompatible restart radiation mode")
+                air, sea, ledger = c.unpack(payload, adapter, receiver, sea, fingerprint, verified_grid=native)
+                print(f"Loaded restart at day {air.time_seconds / c.DAY:.5f}",
                       flush=True)
             print(f"Construction: {init_wall:.2f} s; device={device}; "
                   f"model start second={air.time_seconds}", flush=True)
@@ -647,7 +645,7 @@ def main(argv=None):
                 synchronize_stages=args.synchronize_stages,
             )
             result["build_wall_seconds"] = init_wall
-            result["source_fingerprint"] = fingerprint
+            result["restart_fingerprint"] = fingerprint
             result["mesh"] = mesh
             result["land_cells"] = int(receiver.land_surface.land.sum()) if sea.land is not None else 0
             result["radiation_enabled"] = not args.smoke_no_radiation

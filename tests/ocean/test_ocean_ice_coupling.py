@@ -7,10 +7,6 @@ from unittest.mock import patch
 import pytest
 import torch
 
-sys.path[:0] = [
-    str(Path(__file__).resolve().parents[2] / "validation" / p)
-    for p in ("sea_ice", "temperature_coordinate", "ocean_column")
-]
 from vfs.ice.ocean_ice import OceanIce, vector_transpose
 from vfs.ice.category_phase import CategoryThermodynamics
 from vfs.ice.ridging import RidgingState, CategoryIce

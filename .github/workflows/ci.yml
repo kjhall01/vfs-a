@@ -19,88 +19,30 @@ jobs:
       PYTHONPATH: ""
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Build and install wheel
-        id: install
         shell: bash
         run: |
           python -m pip install build
           python -m build --wheel --outdir "$RUNNER_TEMP/wheels"
           python -m pip install 'torch==2.15.0+cpu' --index-url https://download.pytorch.org/whl/cpu
           wheels=("$RUNNER_TEMP"/wheels/*.whl)
-          python -m pip install --prefer-binary "${wheels[0]}[test]"
-          # Independent research reference only; never a VFS runtime dependency.
-          # GSW 3.6.23 requires Python >=3.11; this validation job uses 3.12.
-          python -m pip install 'gsw==3.6.23'
+          python -m pip install --prefer-binary "${wheels[0]}[test,plotting]"
+          python -m pip install gsw==3.6.23
           # Optional workflow dependency, kept outside the VFS package metadata.
           python -m pip install --no-deps -r workflows/pyam21/requirements.txt
           python -m pip check
           mkdir -p "$RUNNER_TEMP/vfs-check"
-          cp -R tests tools examples validation workflows "$RUNNER_TEMP/vfs-check/"
-      - name: Verify installed import and record CPU/backend environment
+          cp -R tests tools examples topography workflows "$RUNNER_TEMP/vfs-check/"
+      - name: Verify installed model and run regression suite
         working-directory: ${{ runner.temp }}/vfs-check
         run: |
-          python -I tools/record_environment.py --report environment.json --checkout "$GITHUB_WORKSPACE"
-          python -I -c 'import torch; assert str(torch.__version__) == "2.15.0+cpu"'
-          python -m pip freeze
-      - name: Same-environment structural baseline comparison
+          python -I -c 'from pathlib import Path; import sysconfig, vfs; assert Path(vfs.__file__).is_relative_to(sysconfig.get_path("purelib"))'
+          python -I -m pytest tests topography/test_editor.py --fixture-mode=portable -q
+      - name: Compiled coupled interval and restart
         working-directory: ${{ runner.temp }}/vfs-check
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/structural-baseline"
-          git -C "$GITHUB_WORKSPACE" archive 24594d55e32d487987fed22c5af0f39b0c9a0426 | tar -x -C "$RUNNER_TEMP/structural-baseline"
-          python -m build --wheel --outdir "$RUNNER_TEMP/baseline-wheel" "$RUNNER_TEMP/structural-baseline"
-          baseline_wheels=("$RUNNER_TEMP"/baseline-wheel/*.whl)
-          python -m pip install --no-deps --force-reinstall "${baseline_wheels[0]}"
-          python -I tools/capture_readability.py --save structural-before.pt
-          python -I tools/capture_atmospheric_integration.py --save atmospheric-before.pt
-          git -C "$GITHUB_WORKSPACE" show 64b56ef845873b25e9911b4abc2bff303873ac8a:tools/capture_io_ownership.py > "$RUNNER_TEMP/capture_old_io.py"
-          python -I "$RUNNER_TEMP/capture_old_io.py" --save output-before.pt
-          wheels=("$RUNNER_TEMP"/wheels/*.whl)
-          python -m pip install --no-deps --force-reinstall "${wheels[0]}"
-          python -I tools/capture_readability.py --compare structural-before.pt | tee structural-comparison.log
-          python -I tools/capture_atmospheric_integration.py --compare atmospheric-before.pt | tee atmospheric-integration.log
-          python -I tools/capture_io_ownership.py --compare output-before.pt | tee output-comparison.log
-          python -I tools/check_structural_moves.py --repo "$GITHUB_WORKSPACE" --report structural-ast.json
-      - name: Same-environment reviewed ocean comparison
-        working-directory: ${{ runner.temp }}/vfs-check
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/ocean-baseline"
-          git -C "$GITHUB_WORKSPACE" archive 8936334f027e5660987a15daa000685746ff5b47 | tar -x -C "$RUNNER_TEMP/ocean-baseline"
-          python -m build --wheel --outdir "$RUNNER_TEMP/ocean-wheel" "$RUNNER_TEMP/ocean-baseline"
-          ocean_wheels=("$RUNNER_TEMP"/ocean-wheel/*.whl)
-          python -m pip install --no-deps --force-reinstall "${ocean_wheels[0]}"
-          python -I tools/capture_ocean_integration.py --save ocean-before.pt
-          wheels=("$RUNNER_TEMP"/wheels/*.whl)
-          python -m pip install --no-deps --force-reinstall "${wheels[0]}"
-          python -I tools/capture_ocean_integration.py --compare ocean-before.pt | tee ocean-integration.log
-      # Same-environment wheel equality above remains required. The historical
-      # archive has a separate existing 512-epsilon portable gate in pytest.
-      # Retain exact mismatches as evidence instead of conflating the two.
-      - name: Historical ocean archive exact (informational)
-        id: ocean_exact
-        continue-on-error: true
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: python -I tools/capture_ocean.py --inputs tests/fixtures/ocean/inputs.npz --compare tests/fixtures/ocean/archive_capture.npz --report ocean-extraction.json
-      - name: Required portable pytest suite
-        id: portable_tests
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: python -I -m pytest tests --fixture-mode=portable -q --junitxml=pytest-portable.xml
-      - name: Required corrected Gibbs v1 portable comparison
-        id: portable_baseline
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: python -I tools/check_baseline.py --reference-version corrected-gibbs-v1 --mode portable --report baseline-portable.json
-      - name: Native coupled Inductor qualification
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        working-directory: ${{ runner.temp }}/vfs-check
-        timeout-minutes: 5
         env:
           VFS_TEST_INDUCTOR: "1"
           TORCHINDUCTOR_COMPILE_THREADS: "1"
@@ -108,180 +50,4 @@ jobs:
           python -I -m pytest
           tests/test_coupled_compilation.py::test_native_inductor_radiating_intervals_and_restart
           tests/test_coupled_device.py::test_float32_full_physics_radiation_and_restart[True-cpu]
-          -q --junitxml=pytest-inductor.xml
-      - name: Required dry helpers portable comparison
-        id: portable_dry
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: python -I tools/check_dry_helpers.py --mode portable --report dry-helpers-portable.json
-      - name: Supported timestep smoke examples
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: |
-          python -I examples/moist_atmosphere.py
-          python -I examples/bounded_moist.py
-          python -I examples/held_suarez.py
-          python -I examples/dry_atmosphere.py
-      - name: Ocean boundary stress and rotating column checks
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: |
-          python -I examples/ocean_boundary_stress.py
-          python -I validation/ocean_boundary/run.py
-          python -I examples/ocean_boundary_stress.py --bathymetry
-          python -I validation/ocean_boundary/bathymetry.py
-          python -I examples/ocean_surface_fluxes.py
-          python -I validation/ocean_boundary/exchange.py
-          python -I examples/ocean_radiation.py
-          python -I validation/ocean_boundary/radiation.py
-          python -I validation/ocean_boundary/compare_heating.py --repository "$GITHUB_WORKSPACE"
-      - name: Held-Suarez pinned archive comparison
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: python -I tools/check_held_suarez_archive.py --archive-repo "$GITHUB_WORKSPACE" --report held-suarez.json
-      # Frozen scientific drivers intentionally reject any extra runtime module.
-      # Preserve their provenance checks by using their pinned wheel here. The
-      # candidate wheel passes the full suite and exact legacy comparisons above.
-      - name: Install pinned wheel for frozen scientific manifests
-        working-directory: ${{ runner.temp }}/vfs-check
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/frozen-verification"
-          git -C "$GITHUB_WORKSPACE" archive e959b7005832a5041e082b6e300838e15bfbaa9e | tar -x -C "$RUNNER_TEMP/frozen-verification"
-          python -m build --wheel --outdir "$RUNNER_TEMP/frozen-wheel" "$RUNNER_TEMP/frozen-verification"
-          frozen_wheels=("$RUNNER_TEMP"/frozen-wheel/*.whl)
-          python -m pip install --no-deps --force-reinstall "${frozen_wheels[0]}"
-      - name: Paired Gibbs face, stage and energy checks
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: |
-          python -I tools/check_gibbs_fix.py --repo "$GITHUB_WORKSPACE" --output gibbs-checks --numerical-revision a7facc1bcdb88f7dc9c10f4fb6059f29b0a9bac7 --structural-revision 6c5bf938503b357ba01c50ab99ae7e2cc770e90a --ocean-revision 8936334f027e5660987a15daa000685746ff5b47
-          python -I tools/run_energy_verification.py --repo "$GITHUB_WORKSPACE" --output energy-checks --cells 16 --levels 3 --dt 1 --directions 2 --numerical-revision a7facc1bcdb88f7dc9c10f4fb6059f29b0a9bac7 --structural-revision 6c5bf938503b357ba01c50ab99ae7e2cc770e90a --ocean-revision 8936334f027e5660987a15daa000685746ff5b47
-      - name: Williamson driver execution (measurements, no accuracy gate)
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: |
-          python -I tools/verify_ocean_williamson.py --repo "$GITHUB_WORKSPACE" --output williamson-smoke --cells 64 --dt 600 --days 1 --lloyd-iters 10
-      - name: Restore candidate and exercise active JMD95 ocean
-        working-directory: ${{ runner.temp }}/vfs-check
-        shell: bash
-        run: |
-          wheels=("$RUNNER_TEMP"/wheels/*.whl)
-          python -m pip install --no-deps --force-reinstall "${wheels[0]}"
-          python -I examples/ocean_jmd95.py
-          python -I examples/ocean_stratified.py
-          python -I tools/verify_ocean_jmd95.py --output jmd95-smoke --quick
-      - name: Ocean bounded transport measurements (no accuracy gate)
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: python -I tools/probe_ocean_bounded_transport.py --output bounded-transport.json --quick
-      - name: Ocean thermal-work and entropy measurements (research only)
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: python -I tools/probe_ocean_thermal_work.py --output thermal-work.json --quick
-      - name: Ocean seawater caloric reference and enthalpy measurements (research only)
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: python -I tools/probe_ocean_seawater.py --output seawater-reference.json
-      - name: Ocean Gibbs entropy transport measurements (research candidate)
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: python -I tools/probe_ocean_entropy.py --output entropy-transport.json
-      - name: Ocean qualification driver smoke (no accuracy gates)
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: |
-          python -I tools/qualify_ocean_entropy.py wave --cells 32 --periods .001 --output qualification-wave.json
-          python -I tools/qualify_ocean_entropy.py balance --cells 32 --profile topography --days .01 --output qualification-rest.json
-          python -I tools/qualify_ocean_entropy.py transport --cells 16 --profile sharp --circuits .1 --output qualification-transport.json
-          python -I tools/probe_ocean_initial_balance.py --cells 32 --lloyd-iters 2 --output qualification-initial.json
-      - name: Ocean sharp-front target and active-work checks (research)
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: |
-          python -I tools/probe_ocean_front.py --quick --output sharp-front.json
-          python -I tools/probe_ocean_front.py --trajectory --duration 60 --output sharp-front-active.json
-      - name: Entropy ALE composition and actual remap smoke
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: |
-          python -I tools/probe_ocean_entropy_ale.py --layers 8 --periods .001 --output entropy-ale.json
-          python -I tools/probe_ocean_ale_smooth.py entropy-ale-smooth.json
-      - name: Potential-enthalpy ALE energy and mixing checks
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: |
-          python -I tools/probe_ocean_enthalpy_ale.py --audit --output enthalpy-ale-audits.json
-          python -I tools/probe_ocean_enthalpy_ale.py --layers 8 --periods .001 --output enthalpy-ale-wave.json
-      - name: Local Hamiltonian ALE closure and feasibility checks
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: |
-          python -I tools/probe_ocean_hamiltonian_ale.py --audit --output hamiltonian-ale-audits.json
-          python -I tools/probe_ocean_hamiltonian_ale.py --layers 8 --periods .001 --output hamiltonian-ale-wave.json
-          python -I tools/probe_ocean_hamiltonian_feasibility.py hamiltonian-ale-feasibility.json
-      - name: Adaptive thermal ALE constraints and wave smoke
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: |
-          python -I tools/probe_ocean_adaptive_thermal.py --audit --output adaptive-thermal-audits.json
-          python -I tools/probe_ocean_adaptive_thermal.py --layers 8 --periods .001 --output adaptive-thermal-wave.json
-      - name: Historical operator comparison (expected disagreement, evidence only)
-        continue-on-error: true
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: python -I tools/check_baseline.py --reference-version historical-v1 --mode portable --report historical-operator-portable.json
-
-      - name: Exact fixture pytest (informational, failures retained)
-        id: exact_tests
-        continue-on-error: true
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: >-
-          python -I -m pytest --fixture-mode=exact -q --junitxml=pytest-exact.xml
-          tests/test_extraction.py::test_checkpoint54_fixture_equivalence_without_runtime_autograd
-          tests/test_dry_extraction.py::test_expanded_dry_baseline
-      - name: Corrected Gibbs v1 exact comparison (informational)
-        id: exact_baseline
-        continue-on-error: true
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: python -I tools/check_baseline.py --reference-version corrected-gibbs-v1 --mode exact --report baseline-exact.json
-      - name: Dry helpers exact comparison (informational)
-        id: exact_dry
-        continue-on-error: true
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        working-directory: ${{ runner.temp }}/vfs-check
-        run: python -I tools/check_dry_helpers.py --mode exact --report dry-helpers-exact.json
-      - name: Distinguish required portable and informational exact outcomes
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: |
-          cat >> "$GITHUB_STEP_SUMMARY" <<'REPORT'
-          | Check | Portable (required) | Exact (informational) |
-          | --- | --- | --- |
-          | pytest | ${{ steps.portable_tests.outcome }} | ${{ steps.exact_tests.outcome }} |
-          | corrected Gibbs v1 | ${{ steps.portable_baseline.outcome }} | ${{ steps.exact_baseline.outcome }} |
-          | dry helpers | ${{ steps.portable_dry.outcome }} | ${{ steps.exact_dry.outcome }} |
-
-          Historical ocean exact: ${{ steps.ocean_exact.outcome }} (informational).
-          Ocean portable archive comparison remains required inside pytest.
-
-          Exact failure remains an exact failure; portable success is a separate result.
-          REPORT
-      - name: Save comparison reports
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: cpu-checks
-          path: |
-            ${{ runner.temp }}/vfs-check/gibbs-checks/
-            ${{ runner.temp }}/vfs-check/energy-checks/
-            ${{ runner.temp }}/vfs-check/*.xml
-            ${{ runner.temp }}/vfs-check/*-portable.json
-            ${{ runner.temp }}/vfs-check/*-exact.json
-            ${{ runner.temp }}/vfs-check/environment.json
-            ${{ runner.temp }}/vfs-check/held-suarez.json
-            ${{ runner.temp }}/vfs-check/structural-comparison.log
-            ${{ runner.temp }}/vfs-check/atmospheric-integration.log
-            ${{ runner.temp }}/vfs-check/output-comparison.log
-            ${{ runner.temp }}/vfs-check/structural-ast.json
-            ${{ runner.temp }}/vfs-check/ocean-integration.log
-            ${{ runner.temp }}/vfs-check/ocean-extraction.json
-            ${{ runner.temp }}/vfs-check/williamson-smoke/
-            ${{ runner.temp }}/vfs-check/jmd95-smoke/
-            ${{ runner.temp }}/vfs-check/bounded-transport.json
-            ${{ runner.temp }}/vfs-check/thermal-work.json
-            ${{ runner.temp }}/vfs-check/seawater-reference.json
-            ${{ runner.temp }}/vfs-check/entropy-transport.json
-            ${{ runner.temp }}/vfs-check/qualification-*.json
-            ${{ runner.temp }}/vfs-check/sharp-front*.json
-            ${{ runner.temp }}/vfs-check/entropy-ale*.json
-            ${{ runner.temp }}/vfs-check/enthalpy-ale*.json
-            ${{ runner.temp }}/vfs-check/hamiltonian-ale*.json
-            ${{ runner.temp }}/vfs-check/adaptive-thermal*.json
-          if-no-files-found: warn
+          -q

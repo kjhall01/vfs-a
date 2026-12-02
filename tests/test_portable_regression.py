@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def load(name):
-    spec = importlib.util.spec_from_file_location(name, ROOT / 'tools' / (name + '.py'))
+    spec = importlib.util.spec_from_file_location(name, ROOT / 'tests/regression' / (name + '.py'))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -299,7 +299,7 @@ def test_exact_comparator_and_default_still_reject_one_ulp(samples, name):
 @pytest.mark.parametrize('mode', ['exact', 'portable'])
 def test_cli_records_mode_and_preserves_failure_exit_code(tmp_path, tool, mode):
     report = tmp_path / 'result.json'
-    proc = subprocess.run([sys.executable, '-I', str(ROOT / 'tools' / (tool + '.py')),
+    proc = subprocess.run([sys.executable, '-I', str(ROOT / 'tests/regression' / (tool + '.py')),
                            '--mode', mode, '--report', str(report)] +
                           (['--reference-version', 'corrected-gibbs-v1'] if tool == 'check_baseline' else []), cwd=tmp_path,
                           capture_output=True, text=True)

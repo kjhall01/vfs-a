@@ -82,7 +82,7 @@ python -u workflows/coupled/campaign.py --restart --verbose --output runs/native
 
 Use `--resume FILE --output NEW_DIR` to fork a separate segment.
 The [surface output and restart guide](CAMPAIGN.md#outputs-and-restarting)
-describes configurable means, field units, input overrides and grid checks. Both operators are recorded in the startup log and manifest.
+describes configurable means, field units, input overrides and grid checks. Both operators are recorded in the startup log and configuration.
 The saved configuration records the drag law and shelf metric of the run that wrote it.
 
 The campaign applies native-edge drag for both half steps around ocean–ice
@@ -201,31 +201,7 @@ Omit the flag to run to the configured final day. The restart holds native progn
 inventories, the coupled clock, budget ledgers, and PyAM21 physics and radiation
 memory. Use xarray directly for inspection.
 
-To continue a legacy `.pt` from the immediately preceding `main` (`d342be9`),
-pass both `--resume /path/to/old-run/restarts/restart_00086400.pt` and
-`--resume-compatible-manifest /path/to/old-run/manifest.json`. This checks the
-original fingerprint and the audited source transition. The next restart is
-NetCDF. Earlier revisions remain subject to their own source-compatibility checks.
-
-### Continue the 30-day Earth pilot through day 395
-
-The [395-day preset](earth_shelf_4096_395d.yaml) uses four-stage, third-order SSPRK(4,3) for the bounded atmosphere at 600 s. Set `atmosphere_dynamics_integrator: ssprk43` to select it. The ocean–ice stepper is independently set to `ocean_dynamics_integrator: ssprk43` at 1,200 s. Physics runs every 1,200 s, with five mixing substeps and two GM/Redi substeps per 1,200 s. Radiation and ALE run every 4,800 s. The preset uses CPU float64 with compilation and four threads.
-
-From the repository root, pass the input paths used for the pilot. Select the segment that **wrote** the day-30 checkpoint.
-
-```bash
-pilot=runs/earth-final-segment
-python -u workflows/coupled/campaign.py --verbose \
-  --config workflows/coupled/earth_shelf_4096_395d.yaml \
-  --mesh input-data/mesh_4096_exact_3000.nc \
-  --geography input-data/earth_4096_geography_40m.nc \
-  --source ../PyAM21 --radiation-data input-data/sea_esf \
-  --resume "$pilot/restarts/restart_02592000.nc" \
-  --resume-compatible-manifest "$pilot/manifest.json" \
-  --output runs/earth-day030-to-395
-```
-
-Day 395 is absolute elapsed time, so this advances another 365 simulated days. The manifest check uses the checkpoint's original configuration and records both the longer horizon and the time of the atmospheric integrator switch in `compatible_resume_audit.json`. It also verifies model sources, input identities, runtime, compilation, and numerical settings. If the original run used different settings, copy its `configuration.json` and set `days: 395` and `atmosphere_dynamics_integrator: ssprk43`. Use that file as `--config`. To initialize a fresh 395-day run, omit both resume arguments and choose a new output directory. The PyAM21 calendar is Julian and the configured seasonal forcing repeats every 365 simulated days.
+Continue in place with `--output "$RUN_DIR" --restart`. To continue into another directory, use `--resume "$CHECKPOINT" --output "$NEW_RUN_DIR"` with the desired config and inputs. NetCDF restarts check the saved grid, state layout and clock. A run created by an older version can recover its original input paths from its old manifest.
 
 ### Generate the mesh-matched geography
 

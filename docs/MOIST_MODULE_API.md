@@ -42,4 +42,4 @@ Positive vapor is required; no moisture floor is added. CPU float64 is the
 verified baseline. One-step derivative checks do not establish reliable gradients
 through every limiter switch or long trajectory. See
 [physical-field initialization](PHYSICAL_FIELDS_API.md) and
-[measured gradient limitations](BOUNDED_GRADIENT_LIMITATION.md).
+[bounded-gradient tests](../tests/test_bounded_gradients.py).

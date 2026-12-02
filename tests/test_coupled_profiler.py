@@ -41,6 +41,7 @@ def test_config_override_validation(tmp_path):
 
     config_path = tmp_path / "pilot.yaml"
     config_path.write_text(yaml.safe_dump(dict(
+        _run={"inputs": {}, "radiation_enabled": True},
         physics_dt=2400, atmosphere_dt=600, ocean_dt=600,
         radiation_dt=4800, mixing_dt=1200, mesoscale_dt=1200,
         ale_dt=4800, ocean_dynamics_integrator="ssprk43",
@@ -108,13 +109,6 @@ def test_real_coupled_profile_has_nested_operator_counters(
     with Instrument(SectionClock("cpu"), adapter, receiver):
         assert c.advance is original  # advance is not wrapped itself
     assert getattr(type(adapter.physics), "down") is before
-
-
-def test_profile_does_not_touch_numerical_source_hashes():
-    # The profiler must not appear in a source fingerprint and cannot change
-    # an existing numeric checkpoint's identity.
-    hashes = c.source_hashes()
-    assert not any(key.endswith("profile_coupled.py") for key in hashes)
 
 
 def test_cpu_overlap_joins_before_exchange_and_replays_checkpoint(source, config, tmp_path):

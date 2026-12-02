@@ -8,10 +8,6 @@ import math
 import pytest
 import torch
 
-sys.path[:0] = [
-    str(Path(__file__).resolve().parents[2] / "validation/temperature_coordinate"),
-    str(Path(__file__).resolve().parents[2] / "validation/ocean_column"),
-]
 from vfs.ocean.temperature.eddy import GMRedi
 from vfs.ocean.temperature.eddy_energy import EddyMixingLength, EddyDissipation, EddyState
 from test_gmredi import setup

@@ -57,22 +57,3 @@ def test_density_provider_is_not_called_for_other_fields():
         raise AssertionError('density was not requested')
     output = state_to_latlon(remapper, state, fields='temperature', density_provider=unexpected)
     assert 'density' not in output
-
-
-def test_output_capture_allows_only_the_documented_metadata_addition():
-    import importlib.util
-    from pathlib import Path
-    path = Path(__file__).resolve().parents[2] / 'tools/capture_io_ownership.py'
-    spec = importlib.util.spec_from_file_location('output_capture', path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    old = {'conservative': False}
-    new = {**old, 'density_convention': 'legacy_state_linear_eos'}
-    location = 'output/ocean_output_contract/attrs'
-    assert module.compare(new, old, location) == 0
-    with pytest.raises(AssertionError):
-        module.compare({**new, 'density_convention': 'wrong'}, old, location)
-    with pytest.raises(AssertionError):
-        module.compare({**new, 'extra': True}, old, location)
-    with pytest.raises(AssertionError):
-        module.compare(new, old, 'output/atmosphere/attrs')

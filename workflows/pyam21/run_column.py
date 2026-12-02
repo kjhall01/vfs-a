@@ -2,7 +2,6 @@
 
 import argparse
 import csv
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -171,14 +170,10 @@ def run(args, *, coupled=False):
             )
         },
         torch=torch.__version__,
-        source_sha256={
-            p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in Path(__file__).parent.glob("*.py")
-        },
     )
     (args.output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(
-        json.dumps({k: v for k, v in summary.items() if k != "source_sha256"}, indent=2)
+        json.dumps(summary, indent=2)
     )
 
 

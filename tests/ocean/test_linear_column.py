@@ -7,14 +7,10 @@ import pytest
 from vfs.ocean import OceanColumn
 from vfs.ocean.stratified import TKEOcean
 
-def load(name):
-    path=Path(__file__).resolve().parents[2]/'validation/ocean_column'/f'{name}.py'
-    spec=importlib.util.spec_from_file_location('linear_test_'+name,path)
-    module=importlib.util.module_from_spec(spec);sys.modules[spec.name]=module;spec.loader.exec_module(module)
-    return module
 
 from vfs.ocean.mixing import coupled
-linear=load('linear_eos');harness=load('run')
+import linear_column_reference as linear
+import column_metric as harness
 
 def setup(layers=2):
     o=linear.LinearColumnOcean(harness.ColumnMetric(),OceanColumn(layers,total_depth=100.))

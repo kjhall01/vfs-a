@@ -4,9 +4,8 @@ from pathlib import Path
 from unittest.mock import patch
 import pytest
 import torch
-sys.path[:0]=[str(Path(__file__).resolve().parents[2]/'validation/temperature_coordinate'),str(Path(__file__).resolve().parents[2]/'validation/ocean_column')]
 from vfs.ocean.temperature.linear import LinearEOS,LinearEnergy,LinearCaloric,LinearWorkspace,LinearOcean,LinearMixing,LinearHeating,LinearExchange,TemperatureBoundary
-from complete_campaign import make
+from column_cases import forced_column as make
 from vfs.ocean.stratified import TKEState
 from vfs.ocean.stratified.faces import gibbs_face,temperature_from_entropy
 from test_jmd95_hamiltonian import mesh,case

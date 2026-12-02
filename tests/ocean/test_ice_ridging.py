@@ -7,10 +7,6 @@ from unittest.mock import patch
 import pytest
 import torch
 
-sys.path[:0] = [
-    str(Path(__file__).resolve().parents[2] / "validation" / p)
-    for p in ("sea_ice", "temperature_coordinate", "ocean_column")
-]
 from vfs.ice.ridging import CategoryIce, RidgingState, CompressionRidging
 from vfs.ice.ice import IceOceanState, SeaIceState
 from vfs.ocean.temperature.roquet import RoquetOcean
@@ -211,7 +207,7 @@ def test_ice_free_limit(ridge_mesh):
 
 
 def test_finite_step_error_converges_without_repair():
-    from run_ridging import initial_case, stable_change
+    from ridging_case import initial_case, stable_change
 
     torch.set_default_dtype(torch.float64)
     torch.set_num_threads(1)

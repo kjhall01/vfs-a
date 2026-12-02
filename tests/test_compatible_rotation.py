@@ -9,8 +9,7 @@ from vfs.ocean import OceanState, OceanColumn
 from vfs.ocean.conservative import ConstantDensityDynamics
 from vfs.geometry.mesh.grid import _save_mesh as save_mesh_netcdf, _load_mesh as load_mesh_netcdf
 
-spec=importlib.util.spec_from_file_location('pv_reference',Path(__file__).parents[1]/'tools/audit_rotation_pv.py')
-a=importlib.util.module_from_spec(spec);spec.loader.exec_module(a)
+import rotation_reference as a
 
 
 def grid(n=32):
@@ -88,7 +87,6 @@ def test_atmospheric_work_and_explicit_step():
     rhs=moist.dynamics.tendency(s)
     assert torch.isfinite(rhs.u_e).all()
     out=moist(s,1.);assert torch.isfinite(out.water_content).all()
-
 
 
 @pytest.mark.parametrize('coast',[False,True])

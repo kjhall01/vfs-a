@@ -10,14 +10,6 @@ prognostic thermal store; its temperature is no longer a prescribed boundary.
 It starts from merged PR #88. This is an initial spin-up experiment: no
 365-day stability or equilibrated-climate result is claimed.
 
-The former 20-hour failure was traced to the VFS/PyAM21 momentum map: the
-transpose of an unweighted diagnostic reconstruction amplified impulses onto
-very short edges. A shared kinetic-weighted reconstruction fixes that defect
-while retaining reciprocal impulses and the energy ledger. A fresh 256-cell
-radiation-off full-ocean run completes two days at the requested timesteps.
-This does not establish year-long or real-radiation stability. See the
-[debugging evidence and remaining limits](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/atmosphere/pyam21/campaign/momentum-map/README.md).
-
 ## CPU workers, ordered transport and sea-ice drag
 
 A coastal CPU campaign can opt into the three features together. For example,
@@ -31,7 +23,7 @@ append these flags to a fresh or restarted native-edge ice-drag campaign:
 The workers share the eight-thread budget. Ordered gathers replace the
 atmospheric bounded-transport scatter reductions when enabled. Ice stress substeps
 count per physics interval. The [resident worker guide](../../docs/RESIDENT_COUPLED.md)
-and [thin-ice replay](../../docs/ICE_STRESS_SUBSTEPS.md) describe the tested configurations.
+and [sea-ice stress substeps](../../docs/ICE_STRESS_SUBSTEPS.md) describe the tested configurations.
 
 ## Vertical transport of atmospheric momentum
 
@@ -46,7 +38,7 @@ python workflows/coupled/campaign.py --output "$RUN_DIR" --restart --atmosphere-
 ```
 
 Use the path to the existing run as `RUN_DIR`. The campaign writes the selected
-scheme to `configuration.json`, the manifest and the startup log. Later plain
+scheme to `configuration.json`, and the startup log. Later plain
 `--restart` calls recover it. An explicit `--config` on restart selects that
 file's settings.
 
@@ -57,7 +49,7 @@ $|F|(\Delta u)^2/2$ watts. The bounded moist stage returns this heat to the two
 neighboring columns at that same interface through their entropy contents and
 the Hamiltonian energy gradient. The additional tendency conserves total energy
 and produces entropy. The explicit RK update retains a finite-timestep energy
-residual. See the [day-100 replay](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/docs/PASS4_RESULTS.md#full-column-atmospheric-upwinding).
+residual.
 
 ## Install and preflight
 
@@ -146,8 +138,7 @@ python -I workflows/coupled/campaign.py \
 cell generators. It **infers `cells=N` and forces `lloyd_iterations=0`**, overriding
 those two YAML fields. The existing mesh constructor normalizes generator vectors
 and rebuilds the compatible topology/operators; there is no further relaxation.
-The effective settings are saved in `configuration.json`; the generator mesh identity (the original file SHA256 for a converted NumPy mesh)
-is saved in `manifest.json` and bound to restart identity. Moving or losslessly converting the mesh preserves that identity. An in-place restart recovers the saved inputs. Supply `--mesh` or `--geography` independently to use another copy of the same grid.
+The effective settings and input paths are saved in `configuration.json`. Use `--mesh` and `--geography` independently to override saved paths.
 
 The mesh specifies the horizontal grid. Edit `aquaplanet-local.yaml` to choose
 vertical resolution, depth, timesteps and thread count. The initial defaults are:
@@ -199,7 +190,7 @@ python -I workflows/coupled/campaign.py \
 
 After this passes, remove `--preflight`, select a new output directory, and add
 `--stop-after-days 2` for the initial segment. Retain `--compile` on its resume.
-The manifest records compilation policy, configuration and source hashes. A development NetCDF restart can change the compilation setting.
+A development NetCDF restart can change the compilation setting.
 Compiled replay is required to be bitwise within the same supported environment;
 eager/compiled trajectories can differ through floating-point reassociation.
 
@@ -214,30 +205,10 @@ operations where applicable. No package classes are patched globally.
 
 Inductor needs a working native compiler. Setup, initial diagnostics and first
 intervals can take minutes while kernels compile; a new shape may trigger another
-compilation later. `run.log` and `manifest.json` record the selected regions and
+compilation later. `run.log` records the selected regions and
 backend. A compiler error fails visibly through the existing failure/restart
 path, without silently retrying eagerly. Time several intervals after warmup
 before assessing speed; output and fresh radiation calls still cost time.
-
-For an eager/compiled comparison on your actual mesh and optical tables:
-
-```bash
-python -I validation/coupled_compile/run.py \
-  --config aquaplanet-local.yaml \
-  --mesh /path/to/mesh_16384_exact.npy \
-  --source /path/to/PyAM21 \
-  --radiation-data /path/to/input_data/sea_esf \
-  --steps 8 --warmup 2 --output compile-comparison
-```
-
-This records setup separately, alternates execution order, compares final state
-and whole-system budgets, and requires bitwise compiled restart replay. The
-reported median excludes the first two intervals; inspect individual timings
-because fresh radiation occurs only on its configured cadence. It times advance
-calls, excluding NetCDF output and diagnostic inventories. Omitting
-`--radiation-data` explicitly selects a radiation-off benchmark; the production
-campaign still requires tables unless its smoke flag is explicitly selected.
-See [CPU measurements and qualification limits](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/atmosphere/pyam21/campaign/compilation/README.md).
 
 ## Logging and verbosity
 
@@ -277,7 +248,6 @@ tail -f aquaplanet-16384-365d/run.log
 | `averages/surface_*.nc` | Every `average_hours` (default 6) | Duration-weighted precipitation, evaporation and sea surface temperature on the native horizontal grid, with time bounds |
 | `diagnostics.nc`, `diagnostics.csv` | Initial state, every 6 h, segment endpoint | Combined full energy minus TOA, separately retained upstream AM2 imbalance, numerical residual, water/salt, component extrema and peak local exchange residuals |
 | `restarts/restart_*.nc` | Initial state, every 5 days, segment endpoint | Atmosphere/cloud/physics/radiation caches and clock, all ocean/ice/snow tensors, cold content, accumulated budget ledgers |
-| `manifest.json` | Initialization | Actual code, configuration, dependency and radiation-data identity |
 | `run.log` | Startup, progress, output events and termination | Timestamped progress and failure tracebacks; always enabled |
 | `status.json` | Diagnostic output and termination | Completion/failure status, last committed time and metrics |
 | `last_good_restart.nc` | Caught error or interruption | Last complete coupled interval, never a partially applied exchange |
@@ -325,8 +295,7 @@ Use `--config new.yaml` to supply new settings, including a longer horizon.
 Development restarts from NetCDF accept edited code. They check the stored native
 mesh coordinates and connectivity, vertical coordinates, land and bathymetry,
 calendar origin, state array layouts and precision against the requested model.
-A mismatch reports the incompatible field. Source fingerprints are retained in
-the manifests for provenance. If a change alters the Hamiltonian, a budget
+A mismatch reports the incompatible field. If a change alters the Hamiltonian, a budget
 measured across that change can include a jump in its definition.
 
 In-place continuation appends diagnostics and the run log. Earlier metadata
@@ -338,9 +307,7 @@ completed checkpoint supplies the state.
 ### Continue in a new directory
 
 Use `--resume FILE --output NEW_DIR` for an independent continuation. Pass the
-configuration and inputs for that run. The optional `--resume-compatible-manifest`
-retains the historical source audit. Legacy tensor-only `.pt` files require
-the original fingerprint or a supported audited transition.
+configuration and inputs for that run.
 
 ```bash
 python -I workflows/coupled/campaign.py \
@@ -476,38 +443,8 @@ credible climate statistics require the actual local experiment.
 
 ## ALE entropy rejection diagnostics
 
-The thermal projection checks column energy and nondecreasing model entropy.
-It now evaluates both iteration and final acceptance using temperature
-reconstructed from the stored `h*T`. Earlier code could falsely converge at an
-entropy boundary and then reject that same candidate in the final check.
-The tolerances are unchanged; unsuccessful solves report the worst column,
-residual relative to tolerance, and iteration count. Retain `run.log`,
-`configuration.json`, the mesh and `last_good_restart.nc` for diagnosis.
-See the [cold-column regression and checkpoint replay](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/ale-cold-columns/README.md).
-An additional near-tolerance stall was found in the user's later run. Once an
-actual stored candidate violates entropy, the projection now retains a zero
-entropy-change activation threshold for that column through the remaining
-iterations. This prevents an ineffective sub-ulp correction from repeating
-until the iteration cap. Final energy/entropy tolerances and the cap are unchanged.
-See the [active-constraint regression and replay](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/ale-active-set/README.md).
-For a single-interval diagnostic using the checkpoint's original radiation cache:
+The thermal projection checks column energy and entropy using the temperature reconstructed from stored layer heat content. If it fails, `run.log` gives the worst column, residual and iteration count. `last_good_restart.nc` holds the last committed state.
 
-```bash
-python -I validation/coupled_debug/replay_ale.py \
-  --source /path/to/PyAM21 --config /path/to/configuration.json \
-  --mesh /path/to/mesh_16384_exact.npy \
-  --restart /path/to/last_good_restart.nc --output ale-diagnostic
-```
+## CPU geographic decomposition
 
-This explicitly reconstructs state for diagnosis across source versions. It
-writes the pre-ALE ocean input and a result report, not a production restart.
-It fails if the interval needs a fresh optics call; cached fields are never
-extended past their scheduled refresh. `--compile` is available for comparison.
-After updating source, use a NetCDF checkpoint with `--restart` or `--resume` to continue on the original grid.
-
-## Experimental CPU geographic decomposition
-
-Use `--resident-coupled --coupled-workers 4 --threads 8` for four workers with two threads each
-in a coastal campaign. Supply the usual `--radiation-data` directory for seasonal radiation.
-Supported worker counts are 2 (default), 4 and 8. See the [day-145 command, verification
-and timing comparison](../../docs/RESIDENT_COUPLED.md).
+See [CPU workers and halos](../../docs/RESIDENT_COUPLED.md) for process counts, thread allocation, halo width and restart usage.

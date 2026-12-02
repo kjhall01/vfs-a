@@ -19,7 +19,7 @@ def test_equations_are_declared_methods_not_external_binding_tables():
 
 
 def test_expanded_dry_baseline(fixture_mode):
-    path = ROOT / 'tools/check_dry_helpers.py'
+    path = ROOT / 'tests/regression/check_dry_helpers.py'
     spec = importlib.util.spec_from_file_location('dry_helpers', path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

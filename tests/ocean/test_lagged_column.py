@@ -2,7 +2,6 @@
 import sys
 import torch
 import pytest
-from test_linear_column import load
 from test_path_work import path
 from test_coupled_column import ocean,state
 from vfs.ocean.mixing import lagged as lag

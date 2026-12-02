@@ -47,4 +47,4 @@ for timestep drift. See [ocean API and limits](OCEAN_INTEGRATION.md).
 stage. `Ocean` sums supplied source tendencies; `StratifiedOcean` currently has
 no source interface. Diagnostics report tensor budgets. Neither a successful
 example nor a converged implicit solve establishes physical accuracy; see
-[verification](../verification/README.md).
+[numerical tests](../tests/).

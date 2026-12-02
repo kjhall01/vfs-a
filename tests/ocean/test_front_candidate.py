@@ -8,19 +8,36 @@ import pytest
 import torch
 
 
-@pytest.fixture(scope='module')
-def probe():
-    torch.set_default_dtype(torch.float64);torch.set_num_threads(1)
-    path=Path(__file__).parents[2]/'tools/probe_ocean_front.py'
-    spec=importlib.util.spec_from_file_location('front_tests',path)
-    module=importlib.util.module_from_spec(spec);sys.modules[spec.name]=module;spec.loader.exec_module(module)
-    return module
+from entropy_cases import case
+from vfs.ocean.stratified import transport as front
+
+
+@pytest.fixture(scope="module", autouse=True)
+def double_precision():
+    previous = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    yield
+    torch.set_default_dtype(previous)
+
+
+def zero_edge():
+    model,state,energy=case('upper_salt')
+    _,w=front.evaluate(model,state,10.,energy)
+    index=int(w.force_correction.abs().flatten().argmax())
+    rows=[]
+    for speed in [1e-3,1e-6,1e-9,1e-12,0.]:
+        for sign in [-1,1]:
+            u=state.u_e.clone();u.flatten()[index]=sign*speed
+            rhs,w=front.evaluate(model,replace(state,u_e=u),10.,energy)
+            rows.append(dict(velocity_m_s=sign*speed,force_m_s2=float(w.force_correction.flatten()[index]),
+                work_limited_faces=int((w.work_fraction<1).sum()),other_salt_limited_faces=int((w.transport.beta[:,1]<1).sum())))
+    return rows
 
 
 @pytest.mark.parametrize('kind',['front','tilted','near_fresh','upper_salt'])
 @pytest.mark.parametrize('coast',[False,True])
-def test_independent_energy_stage_entropy_and_inventories(probe,kind,coast):
-    f=probe.front;m,x,e=probe.q.p.case(kind,coast)
+def test_independent_energy_stage_entropy_and_inventories(kind,coast):
+    f=front;m,x,e=case(kind,coast)
     names=['u_e','h','entropy_h','salt_h']
     leaves=[getattr(x,k).clone().requires_grad_() for k in names]
     x=replace(x,**dict(zip(names,leaves)))
@@ -52,21 +69,8 @@ def test_independent_energy_stage_entropy_and_inventories(probe,kind,coast):
     assert (amounts[:,2:]<=low.upper[:,2:]+tol[:,2:]).all()
 
 
-def test_isolated_local_bounds_and_conservation(probe):
-    original=probe.q.c
-    try:
-        probe.q.c=probe.front;r={}
-        probe.q.transport(SimpleNamespace(cells=32,profile='sharp',circuits=1,cfl=.2),r,lambda:None)
-    finally:probe.q.c=original
-    for k,field in r['fields'].items():
-        scale=max(abs(field['maximum']),1.)
-        assert field['overshoot']<512*torch.finfo(torch.float64).eps*scale
-        assert field['undershoot']<512*torch.finfo(torch.float64).eps*scale
-        assert abs(field['inventory_change'])<512*torch.finfo(torch.float64).eps*scale
-
-
-def test_single_edge_force_has_two_sided_zero_limit(probe):
-    rows=probe.zero_edge()
+def test_single_edge_force_has_two_sided_zero_limit():
+    rows=zero_edge()
     assert any(r['work_limited_faces']>0 for r in rows)
     tiny=[r for r in rows if abs(r['velocity_m_s'])<=1e-9]
     for row in tiny:
@@ -74,8 +78,8 @@ def test_single_edge_force_has_two_sided_zero_limit(probe):
         assert row['other_salt_limited_faces']>0
 
 
-def test_work_budget_is_active_and_piecewise_derivative(probe,monkeypatch):
-    f=probe.front;m,x,e=probe.q.p.case('upper_salt')
+def test_work_budget_is_active_and_piecewise_derivative(monkeypatch):
+    f=front;m,x,e=case('upper_salt')
     u=(x.u_e*1e-9).requires_grad_();x=replace(x,u_e=u)
     _,w=f.evaluate(m,x,10.,e)
     _,base=f.parent.evaluate(m,x,10.,e)
@@ -89,15 +93,15 @@ def test_work_budget_is_active_and_piecewise_derivative(probe,monkeypatch):
     with torch.no_grad():f.evaluate(m,x,10.,e)
 
 
-def test_passive_contents_do_not_change_active_dynamics(probe):
-    f=probe.front;m,x,e=probe.q.p.case('front')
+def test_passive_contents_do_not_change_active_dynamics():
+    f=front;m,x,e=case('front')
     filled=replace(x,tracer_h=torch.ones_like(x.tracer_h)*x.h[...,None])
     a,_=f.evaluate(m,x,10.,e);b,_=f.evaluate(m,filled,10.,e)
     for k in ['u_e','h','entropy_h','salt_h']:assert torch.equal(getattr(a,k),getattr(b,k))
 
 
-def test_uniform_passive_and_absent_passive(probe):
-    f=probe.front;m,x,e=probe.q.p.case('front')
+def test_uniform_passive_and_absent_passive():
+    f=front;m,x,e=case('front')
     uniform=replace(x,tracer_h=4.2*x.h[...,None])
     end,_=f.step(m,uniform,10.,e)
     torch.testing.assert_close(end.tracer_h,4.2*end.h[...,None],rtol=2e-14,atol=1e-12)
@@ -106,8 +110,8 @@ def test_uniform_passive_and_absent_passive(probe):
     assert end.tracer_h is None
 
 
-def test_work_cap_and_rest_pressure(probe):
-    f=probe.front;m,x,e=probe.q.p.case('upper_salt')
+def test_work_cap_and_rest_pressure():
+    f=front;m,x,e=case('upper_salt')
     for factor in [1.,1e-6,1e-9,0.]:
         s=replace(x,u_e=x.u_e*factor)
         rhs,w=f.evaluate(m,s,10.,e);base,b=f.parent.evaluate(m,s,10.,e)
@@ -120,7 +124,7 @@ def test_work_cap_and_rest_pressure(probe):
 
 @pytest.mark.parametrize('kind',['front','tilted','near_fresh','upper_salt'])
 @pytest.mark.parametrize('coast',[False,True])
-def test_shared_gibbs_stage_traces_bitwise_and_autograd(probe,kind,coast,monkeypatch):
+def test_shared_gibbs_stage_traces_bitwise_and_autograd(kind,coast,monkeypatch):
     """Compare new scratch reuse to old independent face-field reconstruction.
 
     Both paths use identical energy/work equations, positivity constraints, and
@@ -130,7 +134,7 @@ def test_shared_gibbs_stage_traces_bitwise_and_autograd(probe,kind,coast,monkeyp
     from dataclasses import fields, is_dataclass
     from vfs.ocean.stratified import transport as f, EntropyState
     from vfs.ocean.stratified.equations import EntropyEnergy
-    m, x, old_e=probe.q.p.case(kind,coast)
+    m, x, old_e=case(kind,coast)
     # Frozen research states omit the installed optional inversion guess.
     # Rewrap the same raw physical tensors in the installed entropy container.
     x=EntropyState(x.u_e,x.h,x.entropy_h,x.salt_h,x.tracer_h,x.mesh,x.column)
@@ -197,10 +201,10 @@ def test_shared_gibbs_stage_traces_bitwise_and_autograd(probe,kind,coast,monkeyp
         torch.testing.assert_close(actual, reference, rtol=1e-12, atol=atol)
 
 
-def test_gibbs_scratch_is_only_used_by_opt_in_front(probe,monkeypatch):
+def test_gibbs_scratch_is_only_used_by_opt_in_front(monkeypatch):
     from vfs.ocean.stratified import transport as f, EntropyState
     from vfs.ocean.stratified.equations import EntropyEnergy
-    m,x,old_e=probe.q.p.case('front',False)
+    m,x,old_e=case('front',False)
     x=EntropyState(x.u_e,x.h,x.entropy_h,x.salt_h,x.tracer_h,x.mesh,x.column)
     e=EntropyEnergy(m.dynamics.energy,old_e.reference)
     calls=[]
@@ -224,12 +228,12 @@ def test_gibbs_scratch_is_only_used_by_opt_in_front(probe,monkeypatch):
 
 @pytest.mark.parametrize('kind', ['front', 'tilted', 'near_fresh', 'upper_salt'])
 @pytest.mark.parametrize('coast', [False, True])
-def test_batched_incidence_matches_four_pass_reference(probe, kind, coast, monkeypatch):
+def test_batched_incidence_matches_four_pass_reference( kind, coast, monkeypatch):
     """Compare full active ocean RHS, ledger, and AD—not just flux sums."""
     from dataclasses import fields, is_dataclass
     from vfs.ocean.stratified import transport as active, EntropyState
     from vfs.ocean.stratified.equations import EntropyEnergy
-    model, frozen, energy = probe.q.p.case(kind, coast)
+    model, frozen, energy = case(kind, coast)
     state = EntropyState(frozen.u_e, frozen.h, frozen.entropy_h,
                          frozen.salt_h, frozen.tracer_h,
                          frozen.mesh, frozen.column)
@@ -283,12 +287,12 @@ def test_batched_incidence_matches_four_pass_reference(probe, kind, coast, monke
 
 @pytest.mark.parametrize('kind', ['front', 'tilted', 'near_fresh', 'upper_salt'])
 @pytest.mark.parametrize('coast', [False, True])
-def test_composed_parent_skips_only_unused_work(probe, kind, coast, monkeypatch):
+def test_composed_parent_skips_only_unused_work( kind, coast, monkeypatch):
     """Exact final RHS and every work-ledger field vs full parent assembly."""
     from dataclasses import fields, is_dataclass
     from vfs.ocean.stratified import transport as active, EntropyState
     from vfs.ocean.stratified.equations import EntropyEnergy
-    model, frozen, energy = probe.q.p.case(kind, coast)
+    model, frozen, energy = case(kind, coast)
     state = EntropyState(frozen.u_e, frozen.h, frozen.entropy_h,
                          frozen.salt_h, frozen.tracer_h,
                          frozen.mesh, frozen.column)

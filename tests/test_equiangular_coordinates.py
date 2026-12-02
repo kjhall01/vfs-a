@@ -100,8 +100,7 @@ def test_era5_shape_polar_vector_and_autograd():
 def test_manufactured_collocated_refinement(poles,mode):
     from pathlib import Path
     import importlib.util
-    spec=importlib.util.spec_from_file_location('equigrid_qualification',Path(__file__).parents[1]/'tools/qualify_equiangular.py')
-    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    import equiangular_reference as module
     rows=[module.measure(n,poles,mode) for n in (16,32,64)]
     for quantity in ['div','curl','stress_curl']:
         errors=[r[quantity]['rms'] for r in rows]

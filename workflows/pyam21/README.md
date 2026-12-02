@@ -49,7 +49,7 @@ Automated integration tests use synthetic radiation. The [campaign device guide]
 
 Use `-I` as shown: drivers append the workflow root after site-packages, and VFS
 and PyAM21 resolve to separately installed packages. Output is text: every-step
-`series.csv` and `summary.json` with configuration and source hashes. No binary
+`series.csv` and `summary.json` with configuration and numerical diagnostics. No binary
 verification files or model dependencies are vendored into this workflow.
 
 ## Files and ownership
@@ -231,7 +231,7 @@ prognostic physics state.
 
 `physics.pack(state)` returns only tensors and primitive containers; save it with
 `torch.save`. Restore with `physics.unpack(torch.load(path, weights_only=True))`.
-The fingerprint covers actual installed PyAM21 source, namelist, thermodynamics,
+The fingerprint covers the namelist, thermodynamics,
 energy mode, schema 4, start date, radiation configuration/ID and relevant geometry. Matching configuration
 and mesh must be recreated before loading; the payload is not a self-contained model.
 

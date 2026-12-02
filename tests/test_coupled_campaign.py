@@ -15,7 +15,6 @@ import yaml
 
 pytest.importorskip("pyam21")
 from test_pyam21_workflow import same_tree, PrescribedRadiationPackage
-from test_coupled_restart_compat import vapor_sources
 from workflows.coupled import campaign as c
 from workflows.pyam21.radiation import RadiationSetup, build_radiation
 from pyam21.radiation.driver import RadiationDriver
@@ -408,86 +407,6 @@ def test_coupled_restart_including_cached_radiation(source, config, tmp_path, na
         )
 
 
-def test_workers_restart_rejects_unknown_source_on_either_side():
-    from workflows.coupled.restart_compat import pre_workers_sources, verify_compatible_source_delta
-
-    current = c.source_hashes()
-    parent = pre_workers_sources(current)
-    assert verify_compatible_source_delta(parent, current)["coupled_workers_configurable"]
-    with pytest.raises(ValueError):
-        verify_compatible_source_delta(parent | {"vfs/ice/snow.py": "changed"}, current)
-    with pytest.raises(ValueError):
-        verify_compatible_source_delta(parent, current | {"workflows/coupled/resident.py": "changed"})
-
-
-def test_extend_campaign_horizon_with_original_manifest(source, config, tmp_path):
-    from workflows.coupled.restart_compat import NATIVE_VAPOR_VERIFIER, PRE_CLOUD_ADAPTER_SHA, VERIFIER, PRE_DRAG_HASHES, PRE_UPWIND_HASHES, pre_shelf_sources, pre_output_sources, pre_workers_sources
-
-    path = tmp_path / "config.yaml"
-    args = ["--source", str(source), "--config", str(path), "--smoke-no-radiation"]
-    old = tmp_path / "pilot"
-    new = tmp_path / "continued"
-    control = tmp_path / "control"
-    path.write_text(yaml.safe_dump(c.asdict(replace(config, days=30))))
-    parent_sources = {**pre_workers_sources(c.source_hashes()), **PRE_UPWIND_HASHES}
-    previous_sources = pre_shelf_sources({**pre_output_sources(parent_sources), **PRE_DRAG_HASHES})
-    previous_sources["workflows/pyam21/adapter.py"] = PRE_CLOUD_ADAPTER_SHA
-    previous_sources[VERIFIER] = NATIVE_VAPOR_VERIFIER
-    previous_sources["workflows/coupled/campaign.py"] = "200c9497dab13b00f3e7f33e5faf19fcbd30fa611a3912d0630d7c0c303dab9d"
-    previous_sources["workflows/pyam21/dynamics.py"] = "3db19be53cafe3f86798392c5efb8d8ad46ded1710f0cca2184208aab46459cd"
-    asdict = c.asdict
-
-    def pilot_asdict(obj):
-        fields = asdict(obj)
-        if isinstance(obj, c.CampaignConfig):
-            del fields["atmosphere_dynamics_integrator"]
-            del fields["matched_shelf_momentum"]
-            del fields["ice_ocean_drag"]
-            del fields["average_hours"]
-            del fields["atmosphere_vertical_momentum"]
-            for key in ("fixed_mesh_transport", "continuity_halo", "resident_atmosphere", "resident_coupled",
-                        "coupled_workers", "halo", "ice_stress_substeps"):
-                del fields[key]
-        return fields
-
-    with patch.object(c, "source_hashes", return_value=previous_sources), patch.object(c, "asdict", pilot_asdict):
-        assert c.main(args + ["--output", str(old), "--stop-after-days", str(60/c.DAY)]) == 0
-    resume = ["--resume", str(old / "restarts/restart_00000060.nc"),
-              "--resume-compatible-manifest", str(old / "manifest.json")]
-    end = ["--stop-after-days", str(120/c.DAY)]
-    path.write_text(yaml.safe_dump(c.asdict(replace(config, days=395))))
-    assert c.main(args + ["--output", str(new)] + end + resume) == 0
-    assert c.main(args + ["--output", str(control)] + end) == 0
-    restart = Path("restarts/restart_00000120.nc")
-    same_tree(c.read_checkpoint(new/restart), c.read_checkpoint(control/restart))
-    audit = json.loads((new/"compatible_resume_audit.json").read_text())
-    assert audit["coupled_workers_configurable"] is True
-    assert audit["horizon_days"] == {"prior": 30, "current": 395}
-    assert audit["numerical_change"] == "pyam21_cloud_area_boundary_roundoff"
-
-    four_stage = tmp_path / "four_stage"
-    path.write_text(yaml.safe_dump(c.asdict(replace(config, days=395, atmosphere_dynamics_integrator="ssprk43"))))
-    with patch.object(c, "advance_dynamics", wraps=c.advance_dynamics) as advance_air:
-        assert c.main(args + ["--output", str(four_stage)] + end + resume) == 0
-    assert [call.kwargs["integrator"] for call in advance_air.call_args_list] == ["ssprk43"] * 4
-    audit = json.loads((four_stage/"compatible_resume_audit.json").read_text())
-    assert audit["atmosphere_dynamics_integrator"] == {"prior": "ssprk3", "current": "ssprk43", "from_seconds": 60}
-    assert audit["cloud_area_boundary_roundoff"] is True
-    assert c.main(args + ["--output", str(tmp_path/"strict"), "--resume", str(four_stage/restart),
-                          "--stop-after-days", str(180/c.DAY)]) == 0
-
-    changes = [
-        {"days": 29}, {"days": 395, "atmosphere_dt": 12},
-        {"days": 395, "ice_ocean_drag": "native_edge"},
-        {"days": 395, "atmosphere_vertical_momentum": "upwind"},
-    ]
-    for index, change in enumerate(changes):
-        path.write_text(yaml.safe_dump(c.asdict(replace(config, **change))))
-        bad = tmp_path / f"rejected-{index}"
-        assert c.main(args + ["--output", str(bad)] + end + resume) != 0
-        assert "configuration differs" in json.loads((bad/"status.json").read_text())["error"]
-
-
 def test_cli_resume_and_last_good_on_failure(source, config, tmp_path, capsys):
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(c.asdict(config)))
@@ -552,72 +471,6 @@ def test_cli_resume_and_last_good_on_failure(source, config, tmp_path, capsys):
     assert "Saved last_good_restart.nc at second 60" in log
 
 
-@pytest.mark.parametrize("pre_trace", [False, True])
-def test_cli_resumes_audited_pre_endpoint_checkpoint(source, config, tmp_path, pre_trace):
-    from workflows.coupled.restart_compat import APPROVED_PRE_TRACE_HASHES, PRE_ENDPOINT_HASHES
-
-    path = tmp_path / "config.yaml"
-    path.write_text(yaml.safe_dump(c.asdict(config)))
-    args = ["--source", str(source), "--config", str(path), "--smoke-no-radiation"]
-    initial = tmp_path / "initial"
-    # Exercise the historical transition, even when current development has
-    # advanced beyond the exact target allowed by its verifier.
-    archive = Path(__file__).parent / "fixtures"
-    prior_hashes = json.loads((archive / "coupled_restart_sources-6e68cb3.json").read_text())
-    endpoint_hashes = {**prior_hashes, **json.loads((archive / "coupled_endpoint_sources-ed46ac5.json").read_text())}
-    if pre_trace:
-        prior_hashes.update(APPROVED_PRE_TRACE_HASHES)
-        del prior_hashes["workflows/coupled/restart_compat.py"]
-    with patch.object(c, "source_hashes", return_value=prior_hashes):
-        assert c.main(args + ["--output", str(initial), "--stop-after-days", str(60 / c.DAY)]) == 0
-    resumed = tmp_path / "resumed"
-    manifest = initial / "manifest.json"
-    with patch.object(c, "source_hashes", return_value=endpoint_hashes):
-        assert c.main(args + ["--output", str(resumed), "--stop-after-days", str(120 / c.DAY),
-                              "--resume", str(initial / "restarts/restart_00000060.nc"),
-                              "--resume-compatible-manifest", str(manifest)]) == 0
-    status = json.loads((resumed / "status.json").read_text())
-    audit = json.loads((resumed / "compatible_resume_audit.json").read_text())
-    assert status["latest"]["seconds"] == 120
-    assert audit["prior_fingerprint"] == json.loads(manifest.read_text())["fingerprint"]
-    assert audit["new_fingerprint"] != audit["prior_fingerprint"]
-    assert audit["endpoint_fix_files"] == sorted(PRE_ENDPOINT_HASHES)
-    legacy_audit = resumed / "instrumentation_resume_audit.json"
-    if pre_trace:
-        assert json.loads(legacy_audit.read_text()) == audit
-    else:
-        assert not legacy_audit.exists()
-
-
-@pytest.mark.parametrize("revision", ["dcda5cd", "5329122"])
-def test_cli_resumes_audited_zero_vapor_transition(revision, source, config, tmp_path):
-    path = tmp_path / "config.yaml"
-    path.write_text(yaml.safe_dump(c.asdict(config)))
-    args = ["--source", str(source), "--config", str(path), "--smoke-no-radiation"]
-    initial, resumed = tmp_path / "initial", tmp_path / "resumed"
-    prior_hashes, fixed_hashes = vapor_sources(revision)
-    with patch.object(c, "source_hashes", return_value=prior_hashes):
-        assert c.main(args + ["--output", str(initial), "--stop-after-days", str(60 / c.DAY)]) == 0
-    restart = initial / "restarts/restart_00000060.nc"
-    old = c.read_checkpoint(restart)
-    for key in c.VAPOR_SUMS + c.VAPOR_PEAKS:
-        old["ledger"].pop(key)  # historical checkpoints lack these counters
-    restart = restart.with_suffix(".pt")  # Historical payload and container.
-    torch.save(old, restart)
-    manifest = initial / "manifest.json"
-    with patch.object(c, "source_hashes", return_value=fixed_hashes):
-        assert c.main(args + ["--output", str(resumed), "--stop-after-days", str(120 / c.DAY),
-                             "--resume", str(restart), "--resume-compatible-manifest", str(manifest)]) == 0
-    audit = json.loads((resumed / "compatible_resume_audit.json").read_text())
-    status = json.loads((resumed / "status.json").read_text())
-    assert audit["numerical_change"] == "funded_zero_vapor_v1"
-    assert audit["prior_fingerprint"] == old["fingerprint"]
-    assert audit["new_fingerprint"] != audit["prior_fingerprint"]
-    assert status["latest"]["seconds"] == 120
-    for key in c.VAPOR_SUMS + c.VAPOR_PEAKS:
-        assert status["latest"][key] == 0
-
-
 def test_saved_mesh_loading_and_fingerprint(source, config, tmp_path):
     import numpy as np
     from vfs.geometry.mesh.grid import _fibonacci_xyz
@@ -638,11 +491,11 @@ def test_saved_mesh_loading_and_fingerprint(source, config, tmp_path):
     renamed = tmp_path / "renamed.npy"
     renamed.write_bytes(path.read_bytes())
     again, _, moved = c.load_mesh(config, renamed)
-    identity = c.fingerprint(effective, adapter, {}, True, info["sha256"])
-    assert identity == c.fingerprint(again, adapter, {}, True, moved["sha256"])
+    identity = c.fingerprint(effective, adapter, True, info["sha256"])
+    assert identity == c.fingerprint(again, adapter, True, moved["sha256"])
     np.save(renamed, xyz[::-1].copy())
     _, _, changed = c.load_mesh(config, renamed)
-    assert identity != c.fingerprint(effective, adapter, {}, True, changed["sha256"])
+    assert identity != c.fingerprint(effective, adapter, True, changed["sha256"])
 
 
 @pytest.mark.parametrize(
@@ -703,8 +556,7 @@ def test_mesh_cli_preflight_logs_and_resolved_configuration(
     assert "Initializing 32 cells" in capsys.readouterr().out
     saved = json.loads((out / "configuration.json").read_text())
     assert saved["cells"] == 32 and saved["lloyd_iterations"] == 0
-    manifest = json.loads((out / "manifest.json").read_text())
-    assert manifest["mesh"]["kind"] == "saved_generators"
+    assert saved["_run"]["inputs"]["mesh"] == str(mesh.resolve())
     log = (out / "run.log").read_text()
     assert "Initializing 32 cells" in log and "Preflight passed" in log
     assert "INFO" in log and "SHA256" in log
@@ -822,8 +674,8 @@ def test_ocean_switches_and_failure_keep_inputs_intact(source, config):
     ):
         _, _, report = c.advance(adapter, air, receiver, sea, 60, disabled)
     assert all(report[k] == 0 for k in c.OCEAN_SUMS + c.OCEAN_PEAKS)
-    assert c.fingerprint(config, adapter, {}, True) != c.fingerprint(
-        disabled, adapter, {}, True
+    assert c.fingerprint(config, adapter, True) != c.fingerprint(
+        disabled, adapter, True
     )
     adapter, air, receiver, sea = c.build(config, source, None, smoke_no_radiation=True)
     initial = c.pack(adapter, air, receiver, sea, "id", {})
