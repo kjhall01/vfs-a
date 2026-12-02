@@ -123,7 +123,7 @@ python -I validation/sea_ice/run_coupled.py --cells 32 --hours 6 --dt 60 \
 Outputs are `series.csv` and `summary.json`, including conservation errors,
 forcing, velocities, coverage, ice mass, timing and source hashes. These small
 runs are numerical coupling checks, not climate realism or timestep limits for
-higher resolutions. See [recorded evidence](../../verification/ocean/sea-ice/coupled/README.md).
+higher resolutions. See [recorded evidence](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/sea-ice/coupled/README.md).
 Tests independently differentiate H, check drag transpose/work and phase
 momentum, exercise coasts/empty categories/complete melt, and compare selected
 smooth-branch backward sensitivities. CPU float64 is tested; GPU, compile,

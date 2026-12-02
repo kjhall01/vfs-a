@@ -124,7 +124,7 @@ Runtime bounds are CT in [-2.5,40] and SA in [0,42], not a global accuracy guara
 There is no ice formation/freezing-point enforcement, true TEOS entropy, steric
 sea-level correction or climate/AMOC qualification. No GPU/float32 qualification
 or additional compilation speedup is claimed. See
-[measurements](../../verification/ocean/roquet/README.md).
+[measurements](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/roquet/README.md).
 
 Sources: [Roquet et al. 2015](https://doi.org/10.1175/JPO-D-15-0080.1);
 [SeawaterPolynomials source](https://github.com/CliMA/SeawaterPolynomials.jl/blob/main/src/SecondOrderSeawaterPolynomials.jl),
@@ -165,7 +165,7 @@ coefficients for its scalar trials. The tridiagonal factorization checks all
 pivots in one tensor reduction before allowing a solve. These changes keep
 the original order of the Thomas elimination and substitution.
 
-See the [paired CPU results](../../docs/PASS4_RESULTS.md#roquet-vertical-mixing-from-interface-fluxes).
+See the [paired CPU results](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/docs/PASS4_RESULTS.md#roquet-vertical-mixing-from-interface-fluxes).
 To compare GPU throughput, use the same `tools/profile_coupled.py` arguments on
 the parent and patched checkouts with separate output directories. Compare
 both complete coupled throughput and the exclusive

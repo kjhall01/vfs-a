@@ -10,7 +10,7 @@ the same Simmons–Burridge full-pressure readout as the adapter. Neither upstre
 code nor package defaults are changed. Missing inputs fail with an actionable
 path; there is no synthetic fallback or network access during stepping.
 
-The radiation tables are supplied separately. The [original setup report](../../verification/atmosphere/pyam21/campaign/radiation-setup/README.md)
+The radiation tables are supplied separately. The [original setup report](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/atmosphere/pyam21/campaign/radiation-setup/README.md)
 records the November 2026 download failures. Subsequent user runs exercised
 real tables on T4 and L4 GPUs. See the [coupled device guide](../coupled/GPU.md)
 for their scope and instructions for checking a new configuration.
@@ -47,7 +47,7 @@ coordinates keep the cached column complete as surface pressure changes.
 Manifest schema 2 records the transfer, lid convention, native flux grid and
 cache semantics. Start a fresh run after updating; old source/data identities
 cannot be resumed into this changed heating treatment. See the
-[analytic comparison and tests](../../verification/atmosphere/pyam21/campaign/radiation-grid/README.md).
+[analytic comparison and tests](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/atmosphere/pyam21/campaign/radiation-grid/README.md).
 
 PyAM21 includes the parameterization algorithms, but its `reference/input_data/`
 is excluded from Git. Supply the extracted `input_data/sea_esf` directory. These

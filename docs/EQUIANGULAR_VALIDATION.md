@@ -42,7 +42,7 @@ polar diagnostic values are cap averages. Do not interpret the small area-
 weighted error as uniformly second-order pointwise accuracy or as real-data
 validation. No higher-order reconstruction or polar filter is applied.
 
-[Full measurements](../verification/equiangular/coordinates-results.json) include
+[Full measurements](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/equiangular/coordinates-results.json) include
 all modes, component leakage, interior/polar maxima and global integrals, plus
 runtime/driver hashes. Reproduce with an installed wheel outside the checkout:
 

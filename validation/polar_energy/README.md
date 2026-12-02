@@ -36,7 +36,7 @@ There are three different references:
   not truth. WB2 archived derived fields are another discretization, described
   in the preceding campaign; neither is an analytic reference for real weather.
 
-[Recorded results](../../verification/equiangular/polar-energy/) cover 16, 32,
+[Recorded results](https://github.com/kjhall01/vfs-a/tree/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/equiangular/polar-energy) cover 16, 32,
 64, 128, 256 and 720 latitude intervals, both layouts, three modes and two
 velocity constructions. Native operators supplied exact line means recover
 analytic area means to floating-point geometry error (maximum about 7e-11 at the finest

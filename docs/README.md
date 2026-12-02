@@ -29,7 +29,7 @@
 ## Checking results
 
 [Verification](../verification/README.md) distinguishes regression checks from
-physical accuracy measurements. [Ocean verification](../verification/ocean/README.md)
+physical accuracy measurements. [Ocean verification](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/README.md)
 covers transport, balance, waves and remapping. The [portable regression policy](PORTABLE_REGRESSION.md)
 defines the fixture comparison budgets. [Contributing](../CONTRIBUTING.md) gives
 installed-wheel test commands.

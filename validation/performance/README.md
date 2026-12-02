@@ -124,7 +124,7 @@ and run `field_reuse.py --package /path/to/unpacked-wheel --output /tmp/sample.j
 Use `--warm` for warm inversions or `--unprepared` to disable prepared connectivity.
 Run samples sequentially, alternate wheel order, and repeat them. `.pt` tensor
 captures are local comparison intermediates; do not commit oversized captures.
-See `verification/ocean/FIELD_REUSE.md` for measured scope and limitations.
+See [archived field-reuse measurements](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/FIELD_REUSE.md) for measured scope and limitations.
 
 `compare_field_reuse.py parent.json candidate.json --output comparison.json`
 checks every captured state/report tensor for exact equality. With
@@ -147,7 +147,7 @@ python -I validation/performance/run.py --sizes 1024x64 --threads 1 \
 sixteen used by default (`4`). It changes the discrete Hamiltonian; operators,
 mixing and remap corrections use the same selected energy. Order `3` uses nine
 locations. The option applies to ocean cases and does not change atmosphere
-calculations. See `verification/ocean/ENERGY_QUADRATURE.md` for accuracy limits.
+calculations. See [archived energy-quadrature measurements](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/ENERGY_QUADRATURE.md) for accuracy limits.
 The corresponding model constructor option is `quadrature_order=2`.
 
 The isolated `field_reuse.py` harness additionally accepts `--compile-thermo`

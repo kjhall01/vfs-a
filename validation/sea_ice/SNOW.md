@@ -147,6 +147,6 @@ sunlight. The control retains snow mass and latent energy but gives it compact
 ice's conductivity, density and albedo, isolating the surface feedback.
 Outputs include per-step energy/water/salt errors, snow mass and depth, melt,
 albedo and shortwave absorption, with source hashes and timing in JSON.
-See [verification](../../verification/ocean/sea-ice/snow/README.md).
+See [verification](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/sea-ice/snow/README.md).
 CPU float64 and selected smooth-branch backward sensitivities are tested;
 GPU, compilation, float32 and long-run climate behavior are not qualified.

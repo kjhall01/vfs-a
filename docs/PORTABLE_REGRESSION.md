@@ -1,7 +1,7 @@
 # Portable fixture regression
 
 Portable mode implements the reviewed budgets in the
-[911aada investigation](CI_911AADA_INVESTIGATION.md). It checks CPU float64
+[911aada investigation](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/docs/CI_911AADA_INVESTIGATION.md). It checks CPU float64
 forward regression across the measured environments, not scientific accuracy,
 GPU behavior, long integrations or full backward rollouts. Both frozen fixtures and their retained tolerances are unchanged. Exact comparison is still the default
 in pytest and both tools; select `--fixture-mode=portable` or `--mode portable`
@@ -91,4 +91,4 @@ thread controls, dependencies and installed import path. Artifacts retain both
 modes separately. For differences across **all** tensors, run
 `tools/audit_fixture_differences.py --report audit.json`; the diagnostic
 collector's completion alone is not a regression pass. See
-[current validation](PORTABLE_REGRESSION_RESULTS.md) for actual runs.
+[current validation](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/docs/PORTABLE_REGRESSION_RESULTS.md) for actual runs.

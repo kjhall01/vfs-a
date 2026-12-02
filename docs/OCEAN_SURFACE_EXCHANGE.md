@@ -124,4 +124,4 @@ Defaults remain unchanged; configuring exchange alone applies no forcing.
 
 Run [the prescribed-flux example](../examples/ocean_surface_fluxes.py). It uses
 synthetic supplied fluxes, not an atmospheric bulk law. See
-[qualification](../verification/ocean/SURFACE_EXCHANGE.md) for evidence and scope.
+[qualification](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/SURFACE_EXCHANGE.md) for evidence and scope.

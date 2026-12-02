@@ -248,5 +248,5 @@ Radiation scheduling, exposed flux signs and cache restart are tested using the
 real PyAM21 driver with a **synthetic radiation package**. Selected smooth
 backward checks do not qualify threshold crossings or long trajectories.
 
-See [current energy verification](../../verification/atmosphere/pyam21/energy/README.md)
-and [the archived first-pass results](../../verification/atmosphere/pyam21/README.md).
+See [current energy verification](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/atmosphere/pyam21/energy/README.md)
+and [the archived first-pass results](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/atmosphere/pyam21/README.md).

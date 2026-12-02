@@ -11,6 +11,7 @@ and experiment configurations live in `workflows/` and run from a checkout.
 | Run with continents, topography and shallow shelves | [Earth pilot, required inputs and restart instructions](workflows/coupled/EARTH_SHELF.md) |
 | Run a coupled aquaplanet | [Default aquaplanet](workflows/coupled/CAMPAIGN.md) or [4,096-cell full-depth configuration](workflows/coupled/FULL_DEPTH_4096.md) |
 | Run atmosphere and physics with prescribed SST | [PyAM2.1 column and aquaplanet drivers](workflows/pyam21/README.md) |
+| Edit the native Earth land mask or bathymetry | [Browser geography editor](topography/README.md) |
 | Explore standalone dynamics | [Dry Held–Suarez atmosphere](examples/held_suarez.py), [moist atmosphere](examples/moist_atmosphere.py), [stratified ocean](examples/ocean_stratified.py) |
 | Inspect or plot model output | [NetCDF fields and masks](workflows/coupled/EARTH_SHELF.md#existing-inputs-and-netcdf-output) and [native mesh plots](docs/NATIVE_MESH_PLOTTING.md) |
 | Benchmark the coupled workflow | [Throughput and operator profiling](tools/PROFILE_COUPLED.md) |
@@ -89,7 +90,7 @@ or timestep recommendations for other resolutions.
 - [Timestepping](docs/CURRENT_PATHS.md) and [package structure](docs/PACKAGE_OWNERSHIP.md)
 - [Atmospheric initialization](docs/PHYSICAL_FIELDS_API.md) and [moist API](docs/MOIST_MODULE_API.md)
 - [Stratified ocean API](docs/OCEAN_INTEGRATION.md)
-- [Verification](verification/README.md) and [ocean measurements](verification/ocean/README.md)
+- [Numerical verification](verification/README.md) and [historical results](docs/HISTORY.md)
 
 - [Compatible atmosphere/ocean rotation](docs/COMPATIBLE_ROTATION.md)
 - [Equiangular grid diagnostics and operators](docs/EQUIANGULAR_GRID.md)

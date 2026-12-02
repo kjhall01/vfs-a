@@ -99,6 +99,6 @@ reject states or large steps. See the recorded campaign for its actual duration,
 errors, timing samples and any rejection. Comparisons with JMD95 have different
 physics and do not establish equal physical accuracy.
 
-The [matched-buoyancy campaign](../../verification/ocean/matched-eos/README.md)
+The [matched-buoyancy campaign](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/matched-eos/README.md)
 compares complete internal-wave periods, one-day rotating flow and isolated
 forced-column physics against JMD95, with horizontal/vertical refinement.

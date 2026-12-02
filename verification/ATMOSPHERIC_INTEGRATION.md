@@ -139,7 +139,7 @@ The repeated 116-face checks give maximum absolute Gibbs residual
 Actual Euler/SSPRK3 tests include zero condensates, one-sided support, unequal
 pressure/temperature, nearly equal states and active limiting. C2–C4 and the
 zero-cloud one-sided derivative probe are archived under
-[data/atmospheric-integration](data/atmospheric-integration). These retain measured
+[data/atmospheric-integration](https://github.com/kjhall01/vfs-a/tree/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/data/atmospheric-integration). These retain measured
 residuals rather than imposing new scientific acceptance thresholds.
 
 One inexpensive paired C5 case (16 cells, 120 steps, NL2010 Case 4, constant

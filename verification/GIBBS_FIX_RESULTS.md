@@ -3,7 +3,7 @@
 This is a separately authorized numerical fix following [#18](https://github.com/kjhall01/vfs-a/pull/18),
 not a silent revision of the verification baseline. Historical baseline
 `8f5edc749bdd6fe3e0c54b74122d5ec8ab2a8648`, fixtures, tolerances and original
-[C5 evidence](INCREMENT_1C_RESULTS.md) remain intact. Proposed numerical commit:
+[C5 evidence](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/INCREMENT_1C_RESULTS.md) remain intact. Proposed numerical commit:
 `a7facc1bcdb88f7dc9c10f4fb6059f29b0a9bac7`. The sole changed runtime file is
 `vfs/atmosphere/gibbs_means.py`; manifests record that revision separately from
 baseline and the approved SSPRK3 interface extraction. Source checking rejects
@@ -53,7 +53,7 @@ Exactly zero and one-sided condensates are supported without a floor.
 
 ## Small face, energy, stage and derivative evidence
 
-[Machine-readable checks](results/gibbs_fix_checks.json) contain all 116 face
+[Machine-readable checks](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/results/gibbs_fix_checks.json) contain all 116 face
 records, actual Euler stage budgets, derivative probes, C3 component matrices,
 C4 inventories, environments and manifests. Gibbs residual is
 `sum(q* delta_mu) + s* delta_T - alpha* delta_p` in J/kg. Its cancellation
@@ -111,9 +111,9 @@ GPU, reduced precision or atmospheric rollouts.
 
 ## Same 22 C5 experiments
 
-[Full paired results](results/gibbs_fix_c5.json) retain every old/new metric,
+[Full paired results](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/results/gibbs_fix_c5.json) retain every old/new metric,
 artifact hash, limiter count, inventory, stage extremum, runtime and field
-comparison. `tools/compare_gibbs_transport.py` checks all artifact hashes,
+comparison. [archived comparison script](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/tools/compare_gibbs_transport.py) checks all artifact hashes,
 identical initial tensors/geometry/configuration, stage times and budgets,
 same Python/Torch/platform and exactly the one allowed runtime source change.
 The reference quadrature and both CP interfaces are unchanged. Old results
@@ -161,7 +161,7 @@ threshold or larger campaign is introduced.
 ## Reproduction and validation status
 
 Build/install the wheel and run from outside the source checkout as in
-[CONTRIBUTING](../CONTRIBUTING.md). With REPO pointing to this checkout, choose a
+[CONTRIBUTING](../CONTRIBUTING.md). With REPO pointing to the [archived checkout](../docs/HISTORY.md), choose a
 fresh OUT directory and explicitly select the proposed numerical revision:
 
 ```sh

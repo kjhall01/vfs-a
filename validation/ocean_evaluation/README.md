@@ -106,7 +106,7 @@ coarse coastal geometry and initially imperfect channel balance matter.
 Run `python -I validation/ocean_evaluation/grid_diagnostics.py OUTPUT` to write
 `grid_metrics.json`: native edge-KE concentration, curl-based length proxy, and
 mesh dimensions at the speed maximum. These are screens, not energy spectra.
-See `verification/ocean/integrated/README.md` for the completed 17-run evaluation.
+See [archived integrated evaluation](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/integrated/README.md) for the completed 17-run evaluation.
 Backscatter showed strong short-edge concentration despite small energy errors;
 the default parameters are experimental, not a recommended ocean setup.
 

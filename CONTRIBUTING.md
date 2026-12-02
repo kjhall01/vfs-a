@@ -73,7 +73,7 @@ python -I tools/record_environment.py --report environment.json
 
 CI runs exact checks separately as informational steps, retaining their failing
 exit status in reports and the job summary. A portable pass is not an exact pass.
-See [validation results](docs/PORTABLE_REGRESSION_RESULTS.md) for observed outcomes.
+See [validation results](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/docs/PORTABLE_REGRESSION_RESULTS.md) for observed outcomes.
 
 Historical fixtures record CPU float64 with PyTorch `2.15.0+cpu`; the separately
 versioned corrected Gibbs reference records macOS CPU float64, PyTorch `2.15.0`.
@@ -84,7 +84,7 @@ Historical disagreement is evidence of the changed operator, not a current-code
 regression. Exact comparisons cover
 142 checkpoint-54 and 93 retained conservative dry-helper tensors. The original
 dry fixture also archives 100 deliberately retired canonical-core tensors; see
-[the removal and validation record](docs/READABILITY_RESULTS.md). Do not regenerate fixtures (`--reference` / `--capture`) or loosen
+[the removal and validation record](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/docs/READABILITY_RESULTS.md). Do not regenerate fixtures (`--reference` / `--capture`) or loosen
 tolerances to fix CI. Report version, platform, failing fields and errors;
 investigate differences before proposing numerical changes. A matching torch
 version alone does not guarantee bitwise agreement across platforms.
@@ -94,7 +94,7 @@ version alone does not guarantee bitwise agreement across platforms.
 Preserve documented state conventions and explicitly distinguish algorithm changes
 from refactoring. Compare states, stage ledgers, energy/work and gradients where
 relevant. Do not regenerate fixtures or loosen tolerances to resolve failures.
-Keep verification artifacts and source hashes, and report actual tested scope.
+Attach run outputs and source hashes to the PR or CI run. Keep versioned inputs in the test fixtures when a regression check needs them.
 
 Use the portable suite as the required regression check. Run relevant standalone
 examples and same-environment captures for the affected component. The full CI
@@ -102,6 +102,5 @@ workflow also runs pinned historical experiments and retains informational exact
 fixture discrepancies. See [the workflow](.github/workflows/ci.yml).
 
 Keep changes focused and run `git diff --check`. Document behavior, units,
-configuration and limits in the user guides; record detailed measurements in
-verification reports. CPU float64 checks do not imply accelerator, long-run or
+configuration and limits in the user guides. Link detailed measurements from the PR. CPU float64 checks do not imply accelerator, long-run or
 full backward support.

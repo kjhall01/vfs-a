@@ -3,7 +3,7 @@
 Investigation only, following #17. No production source, defaults, fixtures or
 baseline changed. Numerical baseline is `8f5edc749bdd6fe3e0c54b74122d5ec8ab2a8648`;
 the approved stage-interface extraction remains `ae132773e621671f70bfa6a698eebb1a82cffa94`.
-The [fix proposal](CONSTANT_COMPOSITION_FIX_PROPOSAL.md) is separate and unimplemented.
+The [fix proposal](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/CONSTANT_COMPOSITION_FIX_PROPOSAL.md) is separate and unimplemented.
 
 ## Actual carrier and species condition
 
@@ -171,7 +171,7 @@ consistency, a species-only negative control and finite one-sided composition
 AD/FD probes at zero condensate. These are algebra/implementation checks, not
 scientific qualification thresholds or evidence about all deformational errors.
 
-[Recorded summary and artifact hashes](results/condensate_means_investigation.json)
+[Recorded summary and artifact hashes](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/results/condensate_means_investigation.json)
 identify the unchanged runtime and exact probe source. No coupled candidate run,
 GPU run, full-rollout derivative or large experiment has been performed.
 

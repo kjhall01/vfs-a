@@ -102,5 +102,5 @@ seed/source when initialized at zero.
 
 Run [the example](../examples/ocean_radiation.py) for prescribed sunlight and
 net longwave cooling with varying depth and per-layer TKE. See
-[qualification](../verification/ocean/RADIATION.md) for CPU float64 scope,
+[qualification](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/RADIATION.md) for CPU float64 scope,
 analytic optical checks and remaining limitations.

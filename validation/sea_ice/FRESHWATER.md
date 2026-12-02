@@ -152,6 +152,6 @@ python -I validation/sea_ice/run_freshwater.py --coast --hours 6 --dt 120 --outp
 ```
 
 See the
-[verification record](../../verification/ocean/sea-ice/freshwater/README.md).
+[verification record](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/sea-ice/freshwater/README.md).
 This pass does not add land hydrology, automatic river routing, river plumes,
 ice-shelf discharge, trapped salt/brine, melt ponds, or full atmospheric bulk fluxes.
