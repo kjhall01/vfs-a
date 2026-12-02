@@ -1,5 +1,7 @@
 # Current package documentation
 
+The [standalone geography editor](../topography/README.md) edits native cell elevations, coastline and bathymetry in a local browser.
+
 The experimental CPU campaign flag `--compile --fixed-mesh-transport` selects ordered cell gathers for atmospheric tracer and cloud transport. See [verification and timing](../docs/PASS4_RESULTS.md#ordered-atmospheric-transport-on-cpu).
 
 The [vertical momentum option](../workflows/coupled/CAMPAIGN.md#vertical-transport-of-atmospheric-momentum) enables full-column donor-cell transport with local heat recovery in the coupled atmosphere.
