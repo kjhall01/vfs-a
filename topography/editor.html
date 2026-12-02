@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Geography editor · VFS</title>
+  <link rel="stylesheet" href="/editor.css">
+  <script defer src="/editor.js"></script>
+</head>
+<body>
+  <header class="mast"><div class="brand"><span class="meshmark" aria-hidden="true">⬡</span> VFS</div><span class="divider"></span><span>Topography</span></header>
+  <main>
+    <div class="title-row"><h1>Geography editor</h1><span id="changed">Loading geography…</span></div>
+    <div class="workspace">
+      <section class="map-panel" aria-label="Native geography map">
+        <div class="map-head"><div><h2>Native mesh</h2><span class="file" id="mesh-name"></span></div>
+          <label>View <select id="view"><option value="relief">Relief</option><option value="bathymetry">Bathymetry</option><option value="topography">Topography</option></select></label>
+        </div>
+        <div id="map-frame">
+          <svg id="map" aria-label="Editable native cell polygons. Choose a cell on the map or use the cell number field."><g id="polygons"></g></svg>
+          <div class="map-tools" aria-label="Map navigation">
+            <button id="pan" type="button" aria-pressed="false" title="Drag to pan the map">Pan</button>
+            <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
+            <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+            <button id="fit" type="button" title="Return to the whole globe">Fit</button>
+          </div>
+        </div>
+        <div class="legend"><div><strong id="legend-title">Surface elevation</strong><span class="unit">m</span></div>
+          <div class="legend-scale"><div id="ramp"></div><div id="ticks"></div></div></div>
+        <div class="map-foot"><span id="projection">Robinson</span><span>Scroll to zoom · Pan to move</span></div>
+      </section>
+      <aside>
+        <section class="card">
+          <h2>Terrain brush</h2>
+          <div id="actions" class="segmented" role="group" aria-label="Terrain operation">
+            <button data-tool="raise" aria-pressed="true">+ Raise</button>
+            <button data-tool="lower" aria-pressed="false">− Lower</button>
+            <button data-tool="set" aria-pressed="false">Set</button>
+          </div>
+          <label class="stack" for="amount"><span id="amount-label">Increment</span><span class="number-unit"><input id="amount" type="number" value="100" step="any" min="0"><span>m</span></span></label>
+          <p id="brush-hint">Click a cell once, or hold to repeat.</p>
+          <div class="history"><button id="undo" disabled>↶ Undo</button><button id="redo" disabled>↷ Redo</button></div>
+        </section>
+        <section class="card">
+          <h2>Cell inspector</h2>
+          <div class="cell-entry"><label class="stack" for="cell-id">Cell ID<input id="cell-id" type="number" min="0" step="1" placeholder="Select a cell"></label><button id="apply" disabled>Apply brush</button></div>
+          <output id="inspect">Point at a cell to inspect it.</output>
+        </section>
+        <section class="card save-card">
+          <h2>Save geography</h2>
+          <label class="stack" for="filename">Output filename<input type="text" id="filename" autocomplete="off" spellcheck="false"></label>
+          <div class="dest" id="destination"></div>
+          <button id="save" class="primary" disabled>Save file</button>
+          <div id="status" role="status" aria-live="polite"></div>
+        </section>
+      </aside>
+    </div>
+    <footer><span>Source</span> <code id="source">Loading…</code></footer>
+  </main>
+</body></html>

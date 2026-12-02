@@ -2145,3 +2145,7 @@ A small float64 CPU campaign resumed with the source identity from PR #124 and a
 
 The experimental CPU mode, day-145 serial comparisons and restart validation
 are documented in [Coupled intervals on two resident CPU workers](RESIDENT_COUPLED.md).
+
+## Native geography editor
+
+The [browser tool](../topography/README.md) uses the existing Robinson polygon projection and campaign geography reader and writer. Six CPU tests cover NPZ and NetCDF edits, wet-depth floors, cell ownership at the map cut, save conflicts and source protection. A headless Chromium session on the 4,096-cell Earth geography exercised held and single clicks, undo and redo, shoreline crossings, the three view modes, zoom and pan, and saving successive revisions. Reopened output contained the requested cell changes and preserved source land fractions. The wheel excludes the standalone editor.
