@@ -28,9 +28,33 @@ def test_restart_selects_and_retains_full_column_upwind(source, config, tmp_path
     assert c.main(["--restart", "--output", str(run), "--config", str(path),
                    "--atmosphere-vertical-momentum", "upwind", "--stop-after-days", str(120 / c.DAY)]) == 0
     assert c.main(["--restart", "--output", str(run), "--stop-after-days", str(180 / c.DAY)]) == 0
-    manifest = json.loads((run / "manifest.json").read_text())
-    assert manifest["configuration"]["atmosphere_vertical_momentum"] == "upwind"
+    saved = json.loads((run / "configuration.json").read_text())
+    assert saved["atmosphere_vertical_momentum"] == "upwind"
     assert c.read_checkpoint(run / "restarts/restart_00000180.nc")["air"]["time_seconds"] == 180
+
+
+def test_restart_reads_edited_config_and_migrates_legacy_input_paths(config, source, tmp_path):
+    config_file, run = tmp_path / "settings.yaml", tmp_path / "run"
+    config_file.write_text(yaml.safe_dump(asdict(config)))
+    assert c.main(["--config", str(config_file), "--output", str(run), "--source", str(source),
+                   "--island", "--smoke-no-radiation", "--stop-after-days", str(60 / c.DAY)]) == 0
+    settings_file = run / "configuration.json"
+    settings = json.loads(settings_file.read_text())
+    legacy = settings.pop("_run")
+    legacy["configuration"] = dict(settings)
+    legacy["source_sha256"] = {"retired.py": "historical"}
+    (run / "manifest.json").write_text(json.dumps(legacy))
+    settings["atmosphere_vertical_momentum"] = "upwind"
+    settings_file.write_text(json.dumps(settings))
+
+    assert c.main(["--restart", "--output", str(run), "--stop-after-days", str(120 / c.DAY)]) == 0
+    updated = json.loads(settings_file.read_text())
+    assert updated["atmosphere_vertical_momentum"] == "upwind"
+    assert updated["_run"]["inputs"] == legacy["inputs"]
+    assert updated["_run"]["radiation_enabled"] is False
+    assert not (run / "manifest.json").exists()
+    assert list((run / "history").glob("*/manifest.json"))
+    assert (run / "restarts/restart_00000120.nc").is_file()
 
 
 def test_rates_and_linear_sst_across_unaligned_windows():
@@ -72,7 +96,7 @@ def test_restart_in_place_replays_partial_average_without_duplicate_outputs(conf
     with Dataset(run / "diagnostics.nc", "a") as ds:
         ds["time"][len(ds.dimensions["time"])] = 300
     monkeypatch.chdir(run)
-    with patch.object(c, "source_hashes", return_value={"changed.py": "development revision"}):
+    with patch.object(c, "fingerprint", return_value="different-development-checkout"):
         assert c.main(["--restart"] + until(360)) == 0
     for seconds in (180, 360):
         file = f"averages/surface_{seconds:08d}.nc"
@@ -113,14 +137,14 @@ def test_bad_grid_preserves_run_and_last_good_is_selected(source, config, tmp_pa
     with patch.object(c, "advance", side_effect=fail_second):
         assert c.main(flags) == 1
     saved = {name: (run / name).read_bytes() for name in
-             ("last_good_restart.nc", "manifest.json", "configuration.json", "status.json")}
+             ("last_good_restart.nc", "configuration.json", "status.json")}
     path.write_text(yaml.safe_dump(asdict(replace(config, atmosphere_top_pa=700.))))
     assert c.main(flags + ["--restart"]) == 1
     assert all((run/name).read_bytes() == contents for name, contents in saved.items())
     assert "air_hybrid" in (run/"run.log").read_text()
     assert c.main(["--restart", "--output", str(run), "--stop-after-days", str(120/c.DAY)]) == 0
-    prior = json.loads((run / "manifest.json").read_text())["continued_from"]
-    assert prior["seconds"] == 60 and prior["path"].endswith("last_good_restart.nc")
+    assert not (run / "manifest.json").exists()
+    assert "last_good_restart.nc" in (run / "run.log").read_text()
 
 
 def test_fork_accepts_separate_grid_files_and_rejects_same_size_reordering(source, config, tmp_path):

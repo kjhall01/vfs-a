@@ -1,5 +1,6 @@
 """In-place continuation of a coupled run and validation of its native checkpoint grid."""
 import csv
+import json
 import os
 from pathlib import Path
 import shutil
@@ -44,19 +45,29 @@ def latest_checkpoint(directory):
     return path
 
 
-def recover_inputs(args, manifest):
+def read_run_settings(directory):
+    """Read the editable config; recover input paths from older runs once."""
+    settings = json.loads((directory / "configuration.json").read_text())
+    run = settings.pop("_run", None)
+    if run is None:
+        legacy = directory / "manifest.json"
+        run = json.loads(legacy.read_text()) if legacy.is_file() else {}
+    return {**run, "configuration": settings}
+
+
+def recover_inputs(args, saved):
     """A command-line argument overrides the corresponding stored input independently."""
-    paths = manifest.get("inputs", {})
+    paths = saved.get("inputs", {})
     for name in ("source", "mesh", "geography", "radiation_data"):
         if name == "geography" and args.island:
             continue
         if getattr(args, name) is None and paths.get(name):
             setattr(args, name, Path(paths[name]))
-    if not paths and args.mesh is None and manifest.get("mesh", {}).get("path"):
-        args.mesh = Path(manifest["mesh"]["path"])
+    if not paths and args.mesh is None and saved.get("mesh", {}).get("path"):
+        args.mesh = Path(saved["mesh"]["path"])
     if args.geography is None and paths.get("island"):
         args.island = True
-    if not manifest.get("radiation_enabled", True) and args.radiation_data is None:
+    if not saved.get("radiation_enabled", True) and args.radiation_data is None:
         args.smoke_no_radiation = True
 
 

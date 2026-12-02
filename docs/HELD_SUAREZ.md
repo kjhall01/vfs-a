@@ -49,28 +49,4 @@ preserved; it converts prescribed data to the state's dtype/device, not the
 prognostic state. Graph connections remain intact. Move prescribed buffers with
 `forcing.to(...)` when moving the model.
 
-## Verification scope
-
-Tests cover source equations, zero-source limits, component budgets, per-stage
-composition, input preservation and prescribed-buffer gradients. The archive
-comparison checks 132 tensors, including forced stages and energy gradients,
-against the pinned reference implementation.
-
-These are CPU float64 regression and representative gradient checks. Equilibrated
-Held–Suarez climate statistics, accelerator execution and forced IMEX are not
-qualified.
-
-## Reproduce the archive comparison
-
-From an installed-wheel check directory containing tools, run:
-
-```bash
-python -I tools/check_held_suarez_archive.py --archive-repo /path/to/vfs-a --report held-suarez.json
-```
-
-The tool reads only commit `849ccb829c7555ab8ecd1c11f0ae45993538f8ed` from local
-Git history and executes the four required definitions in memory. It never
-installs an old package or imports the old registry. A shallow checkout must
-first fetch that commit explicitly (`git fetch origin 849ccb829c7555ab8ecd1c11f0ae45993538f8ed`).
-It reports the source hash, method-AST equality, 132 exact tensor comparisons and
-Torch/backend details; mismatch exits nonzero. Runtime wheels contain no archive.
+Use [the Held–Suarez driver](../examples/held_suarez.py) to run the dry atmosphere with this forcing.

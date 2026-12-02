@@ -25,8 +25,10 @@ from workflows.coupled.state_io import (
     FIELDS, append_diagnostics, attach_mesh_attributes, checkpoint, clock_attrs,
     grid_coordinates, read_checkpoint,
 )
-from workflows.coupled.continuation import (archive_previous_output, check_grid, check_state_layout, latest_checkpoint,
-                                            lock_run, recover_inputs)
+from workflows.coupled.continuation import (
+    archive_previous_output, check_grid, check_state_layout, latest_checkpoint,
+    lock_run, read_run_settings, recover_inputs,
+)
 from workflows.coupled.surface_output import (SurfaceAverages, sea_surface_temperature,
                                               snapshot_fields, surface_currents, write_surface_mean)
 from workflows.coupled.driver import exchange_step
@@ -40,9 +42,6 @@ from workflows.pyam21.resident import DEFAULT_HALO_RINGS
 from workflows.pyam21.state import copy_tree
 from workflows.coupled.compilation import configure_compilation
 from workflows.coupled.energy_trace import EnergyTrace
-from workflows.coupled.restart_compat import (
-    verify_compatible_source_delta, canonical_manifest_json,
-)
 from workflows.coupled.device import (validate_precision, resolve_device, execution_context,
     runtime_manifest, synchronize, initialization_dtype, mixing_budget_rtol)
 from vfs.ice.ocean_ice import OceanIce
@@ -320,6 +319,15 @@ def snapshot_times(days=365):
     end = days * DAY
     early = list(range(0, min(14 * DAY, end) + 1, 6 * 3600))
     return early + list(range(15 * DAY, end + 1, DAY))
+
+
+def read_config(path):
+    """Load model options from a campaign YAML or a saved run configuration."""
+    settings = yaml.safe_load(path.read_text())
+    if not isinstance(settings, dict):
+        raise ValueError("configuration must be a YAML/JSON dictionary")
+    settings.pop("_run", None)
+    return settings
 
 
 def rest_thickness(config):
@@ -1013,29 +1021,13 @@ def energy_trace_extrema(adapter, air, receiver, sea):
                 sst_max_K=float(ocean.temperature()[wet, 0].max() + 273.15))
 
 
-def source_hashes():
-    import vfs
-
-    result = {}
-    roots = {
-        "workflows": ROOT / "workflows",
-        "validation": ROOT / "validation",
-        "vfs": Path(vfs.__file__).parent,
-    }
-    for label, root in roots.items():
-        for p in sorted(root.rglob("*.py")):
-            result[f"{label}/{p.relative_to(root)}"] = hashlib.sha256(
-                p.read_bytes()
-            ).hexdigest()
-    return result
 
 
-def fingerprint(config, adapter, hashes, smoke_no_radiation, mesh_sha256=None):
+def fingerprint(config, adapter, smoke_no_radiation, mesh_sha256=None):
     payload = dict(
         schema=1,
         config=config if isinstance(config, dict) else asdict(config),
         atmosphere=adapter.fingerprint,
-        source=hashes,
         torch=str(torch.__version__),
         numpy=np.__version__,
         smoke_no_radiation=smoke_no_radiation,
@@ -1075,7 +1067,7 @@ def pack(adapter, air, receiver, sea, identity, ledger):
 def unpack(payload, adapter, receiver, template, identity, *, verified_grid=False):
     """Restore a supported state after fingerprint or native-grid validation."""
     if payload.get("schema") != 1 or (not verified_grid and payload.get("fingerprint") != identity):
-        raise ValueError("campaign restart configuration/source/runtime does not match")
+        raise ValueError("campaign restart schema or configuration does not match")
     p = copy_tree(payload, device=adapter.model.mesh.cell_area.device)
     air = adapter.unpack(p["air"], verified_grid=verified_grid)
     physical = template.coupled.ocean.ocean.with_tensors(**p["ocean"])
@@ -1267,10 +1259,6 @@ def main(argv=None):
     parser.add_argument("--atmosphere-vertical-momentum", choices=("centered", "upwind"),
                         help="Vertical flux of horizontal wind at all atmospheric interfaces (overrides config)")
     parser.add_argument("--average-hours", type=float, help="surface time-mean interval in hours (default 6, 0 disables means)")
-    parser.add_argument(
-        "--resume-compatible-manifest", type=Path,
-        help="Resume using the checkpoint manifest. Allows audited source changes, a longer horizon, and a switch from atmospheric ssprk3 to ssprk43.",
-    )
     parser.add_argument("--device", help="cpu, cuda, cuda:N, or mps (overrides YAML)")
     parser.add_argument("--dtype", choices=("float32", "float64"), help="Floating-point precision; MPS requires float32 (overrides YAML)")
     parser.add_argument("--overlap-dynamics", action=argparse.BooleanOptionalAction, default=None,
@@ -1325,11 +1313,11 @@ def main(argv=None):
     previous = {}
     explicit_mesh, explicit_geography = args.mesh, args.geography
     if args.restart:
-        if args.preflight or args.resume_compatible_manifest:
-            parser.error("--restart cannot be combined with --preflight or --resume-compatible-manifest")
-        if not output.is_dir() or not (output / "manifest.json").is_file():
+        if args.preflight:
+            parser.error("--restart cannot be combined with --preflight")
+        if not (output / "configuration.json").is_file():
             parser.error(f"--restart requires an existing campaign directory: {output}")
-        previous = json.loads((output / "manifest.json").read_text())
+        previous = read_run_settings(output)
         recover_inputs(args, previous)
     if not args.source:
         parser.error("specify --source with the path to PyAM21")
@@ -1337,19 +1325,17 @@ def main(argv=None):
         parser.error("--energy-trace-substeps requires --energy-trace")
     if args.energy_trace_ocean_stages and not args.energy_trace:
         parser.error("--energy-trace-ocean-stages requires --energy-trace")
-    if args.resume_compatible_manifest and not args.resume:
-        parser.error("--resume-compatible-manifest requires --resume")
     if args.preflight and args.energy_trace:
         parser.error("--energy-trace does not support --preflight")
     override_keys = ("device", "dtype", "threads", "compile", "resident_coupled", "coupled_workers", "halo", "ice_stress_substeps", "resident_atmosphere", "continuity_halo", "fixed_mesh_transport", "overlap_dynamics", "average_hours",
                      "atmosphere_vertical_momentum")
     overrides = {name: getattr(args, name) for name in override_keys if getattr(args, name) is not None}
     if args.config:
-        settings = yaml.safe_load(args.config.read_text())
+        settings = read_config(args.config)
     elif args.restart:
         settings = previous["configuration"]
     else:
-        settings = yaml.safe_load(Path(__file__).with_name("coupled_aquaplanet_1yr.yaml").read_text())
+        settings = read_config(Path(__file__).with_name("coupled_aquaplanet_1yr.yaml"))
     config = CampaignConfig(**(settings | overrides)).validate()
     if args.coupled_workers is not None and not config.resident_coupled:
         parser.error("--coupled-workers requires --resident-coupled or resident_coupled: true in the config")
@@ -1383,15 +1369,15 @@ def main(argv=None):
     try:
         lock_run(output, execution)
         if args.restart:
-            if json.loads((output / "manifest.json").read_text()) != previous:
+            if read_run_settings(output) != previous:
                 raise ValueError("campaign metadata changed while opening the run; retry --restart")
             args.resume = latest_checkpoint(output)
             # Older manifests lack the external geography path. The NetCDF
             # checkpoint carries the ordered grid and the static land/bed fields.
-            if (explicit_mesh is None and previous.get("mesh", {}).get("kind") == "saved_generators"
+            if (explicit_mesh is None and (args.mesh is not None or previous.get("mesh", {}).get("kind") == "saved_generators")
                     and (args.mesh is None or not args.mesh.is_file())):
                 args.mesh = args.resume
-            if (explicit_geography is None and not args.island and previous.get("geography_sha256")
+            if (explicit_geography is None and not args.island and (args.geography is not None or previous.get("geography_sha256"))
                     and (args.geography is None or not args.geography.is_file())):
                 args.geography = args.resume
         elif any(path.name != ".campaign.lock" for path in output.iterdir()):
@@ -1455,9 +1441,8 @@ def main(argv=None):
                 counts = ocean_state.column.active_layers.sum(-1)[receiver.land_surface.wet]
                 logger.info("Prognostic wet ocean layers per column: %d to %d", counts.min(), counts.max())
             logger.info("Resolved and GM transport use physical wet openings; Redi uses partial-cell geometry")
-        hashes = source_hashes()
         identity = fingerprint(
-            config, adapter, hashes, args.smoke_no_radiation, mesh_info.get("sha256")
+            config, adapter, args.smoke_no_radiation, mesh_info.get("sha256")
         )
         logger.info("Initialization complete; restart fingerprint %s", identity)
         logger.info("Compilation: %s", json.dumps(adapter.compilation_manifest))
@@ -1487,14 +1472,11 @@ def main(argv=None):
             config.redi_positive_transport,
             config.eddy_initial_energy_J_kg,
         )
-        manifest = dict(
-            fingerprint=identity, source_sha256=hashes, radiation=adapter.radiation_manifest,
-            mesh=mesh_info, geography_sha256=getattr(adapter, "geography_hash", None),
-            configuration=asdict(config), radiation_enabled=not args.smoke_no_radiation,
-            compilation=adapter.compilation_manifest, execution=runtime, torch=str(torch.__version__),
-            inputs={key: str(getattr(args, key).resolve()) if getattr(args, key) else None
-                    for key in ("source", "mesh", "geography", "radiation_data")} | {"island": args.island},
-        )
+        run_inputs = {
+            key: str(getattr(args, key).resolve()) if getattr(args, key) else None
+            for key in ("source", "mesh", "geography", "radiation_data")
+        }
+        run_inputs["island"] = args.island
         saved_output = None
         ledger = dict(
             **dict.fromkeys(OCEAN_SUMS + OCEAN_PEAKS, 0.0),
@@ -1510,7 +1492,7 @@ def main(argv=None):
         )
         if args.resume:
             payload = read_checkpoint(args.resume)
-            dev_restart = args.resume.suffix == ".nc" and not args.resume_compatible_manifest
+            dev_restart = args.resume.suffix == ".nc"
             if dev_restart:
                 check_grid(args.resume, grid_coordinates(adapter, air, receiver, sea), clock_attrs(adapter))
                 check_state_layout(payload, pack(adapter, air, receiver, sea, identity, {}))
@@ -1520,75 +1502,8 @@ def main(argv=None):
                 if bool(payload["air"]["radiation"]) != bool(air.radiation):
                     raise ValueError("incompatible restart radiation cache: radiation mode differs")
             saved_output = payload.pop("surface_output", None)
-            manifest["continued_from"] = dict(path=str(args.resume.resolve()), fingerprint=payload["fingerprint"],
-                                              seconds=payload["air"]["time_seconds"])
-            expected_restart_identity = identity
-            if args.resume_compatible_manifest:
-                prior = json.loads(args.resume_compatible_manifest.read_text())
-                # Reconstruct the checkpoint fingerprint using its original horizon.
-                # Both atmosphere methods start from the same committed native state.
-                saved_config = prior.get("configuration")
-                saved_days = saved_config.get("days") if isinstance(saved_config, dict) else None
-                if type(saved_days) is not int or not 0 < saved_days <= config.days:
-                    raise ValueError("compatible restart: prior campaign configuration differs (days)")
-                saved_method = saved_config.get("atmosphere_dynamics_integrator", "ssprk3")
-                requested_method = config.atmosphere_dynamics_integrator
-                switch_to_four_stages = saved_method == "ssprk3" and requested_method == "ssprk43"
-                expected_config = {"matched_shelf_momentum": False, "ice_ocean_drag": "midpoint", "average_hours": 6,
-                                   "atmosphere_vertical_momentum": "centered", "fixed_mesh_transport": False, "continuity_halo": False, "resident_atmosphere": False, "resident_coupled": False, "coupled_workers": 2, "halo": DEFAULT_HALO_RINGS, "ice_stress_substeps": 0, **saved_config, "days": config.days,
-                                   "atmosphere_dynamics_integrator": requested_method}
-                if (expected_config != asdict(config) or
-                        (saved_method != requested_method and not switch_to_four_stages)):
-                    raise ValueError("compatible restart: prior campaign configuration differs")
-                if prior.get("mesh", {}).get("sha256") != mesh_info.get("sha256"):
-                    raise ValueError("compatible restart: mesh SHA256 differs")
-                if canonical_manifest_json(prior.get("radiation")) != canonical_manifest_json(adapter.radiation_manifest):
-                    raise ValueError("compatible restart: radiation tables/metadata differ")
-                if prior.get("compilation") != adapter.compilation_manifest:
-                    raise ValueError("compatible restart: compilation policy differs")
-                if prior.get("execution") != runtime:
-                    raise ValueError("compatible restart: execution runtime differs")
-                if prior.get("radiation_enabled") != (not args.smoke_no_radiation):
-                    raise ValueError("compatible restart: radiation mode differs")
-                source_delta = verify_compatible_source_delta(
-                    prior.get("source_sha256"), hashes
-                )
-                expected_restart_identity = fingerprint(
-                    saved_config, adapter, prior["source_sha256"],
-                    args.smoke_no_radiation, mesh_info.get("sha256")
-                )
-                if (prior.get("fingerprint") != expected_restart_identity
-                        or payload.get("fingerprint") != expected_restart_identity):
-                    raise ValueError(
-                        "compatible restart: checkpoint and original manifest identity "
-                        "do not match the reconstructed fingerprint"
-                    )
-                audit = dict(
-                    prior_manifest=str(args.resume_compatible_manifest),
-                    prior_checkpoint=str(args.resume),
-                    prior_fingerprint=expected_restart_identity,
-                    new_fingerprint=identity,
-                    **source_delta,
-                )
-                if switch_to_four_stages:
-                    if audit.get("numerical_change") in (None, "none"):
-                        audit["numerical_change"] = "atmospheric_ssprk3_to_ssprk43"
-                    audit["atmosphere_dynamics_integrator"] = {
-                        "prior": saved_method, "current": requested_method,
-                        "from_seconds": payload["air"]["time_seconds"],
-                    }
-                if saved_days != config.days:
-                    audit["horizon_days"] = {"prior": saved_days, "current": config.days}
-                atomic_json(output / "compatible_resume_audit.json", audit)
-                if "modified_instrumentation_files" in source_delta:
-                    atomic_json(output / "instrumentation_resume_audit.json", audit)
-                logger.info(
-                    "Audited compatible restart: prior %s -> current %s; allowed changes %s",
-                    expected_restart_identity, identity,
-                    json.dumps(source_delta),
-                )
             air, sea, ledger = unpack(
-                payload, adapter, receiver, sea, expected_restart_identity, verified_grid=dev_restart
+                payload, adapter, receiver, sea, identity, verified_grid=dev_restart
             )
             for key in VAPOR_SUMS + VAPOR_PEAKS + REDI_ENERGY_SUMS + REDI_ENERGY_PEAKS + LIMITER_SUMS + ("ale_deferred_columns",):
                 ledger.setdefault(key, 0.0)
@@ -1622,8 +1537,12 @@ def main(argv=None):
         fields, csv_last, nc_last = list(row), None, None
         if args.restart:
             fields, csv_last, nc_last = archive_previous_output(output, air.time_seconds, fields)
-        atomic_json(output / "configuration.json", asdict(config))
-        atomic_json(output / "manifest.json", manifest)
+        atomic_json(output / "configuration.json", {
+            **asdict(config),
+            "_run": {"inputs": run_inputs, "radiation_enabled": not args.smoke_no_radiation},
+        })
+        if args.restart:
+            (output / "manifest.json").unlink(missing_ok=True)  # Archived before replacing the settings.
         accepted = True
         legacy_window = averages.sums and "uos" not in averages.sums
         if legacy_window or (saved_output and saved_output["period"] != period) or air.time_seconds == config.days * DAY:

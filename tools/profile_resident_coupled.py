@@ -6,7 +6,6 @@ from time import perf_counter
 from statistics import mean
 
 import torch
-import yaml
 
 from workflows.coupled import campaign as c
 from workflows.coupled.resident_run import resident_workers
@@ -32,7 +31,7 @@ def differences(ref, sample, path=""):
 
 @torch.no_grad()
 def replay(args):
-    cfg = c.CampaignConfig(**yaml.safe_load(args.config.read_text()))
+    cfg = c.CampaignConfig(**c.read_config(args.config))
     ranks = cfg.coupled_workers if args.coupled_workers is None else args.coupled_workers
     if type(ranks) is not int or ranks not in (2, 4, 8):
         raise ValueError("coupled_workers must be 2, 4, or 8")

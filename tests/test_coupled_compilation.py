@@ -40,11 +40,11 @@ def test_opt_in_is_local_idempotent_and_restart_identified(source, config):
     eager = c.build(config, source, None, smoke_no_radiation=True)
     compiled = c.build(config, source, None, smoke_no_radiation=True)
     a, _, r, _ = compiled
-    before = c.fingerprint(config, a, {}, True)
+    before = c.fingerprint(config, a, True)
     first = configure_compilation(a, r, enabled=True, backend='eager')
     assert first == configure_compilation(a, r, enabled=True, backend='eager')
-    assert c.fingerprint(config, a, {}, True) != before
-    assert c.fingerprint(replace(config, compile=True), a, {}, True) != before
+    assert c.fingerprint(config, a, True) != before
+    assert c.fingerprint(replace(config, compile=True), a, True) != before
     for name in MESH_KERNELS:
         assert not hasattr(getattr(eager[0].model.mesh, name), '_torchdynamo_orig_callable')
         assert hasattr(getattr(a.model.mesh, name), '_torchdynamo_orig_callable')
@@ -80,7 +80,7 @@ def test_full_coupling_capture_radiation_cache_and_bitwise_restart(source, confi
         with patch.object(c, 'configure_compilation', capture_only):
             a1, air1, r1, sea1 = c.build(replace(config, compile=True, fixed_mesh_transport=fixed_mesh),
                                          source, Path('synthetic'))
-    identity = c.fingerprint(replace(config, compile=True), a1, {}, False)
+    identity = c.fingerprint(replace(config, compile=True), a1, False)
     with torch.no_grad():
         for _ in range(3):  # fresh optics, cache hit, fresh optics
             air0, sea0, report0 = c.advance(a0, air0, r0, sea0, 60, config)
@@ -110,14 +110,14 @@ def test_cli_compile_override_manifest_preflight_and_log(source, config, tmp_pat
         assert c.main(common + ['--output', str(tmp_path/'compiled'), '--compile']) == 0
     directory = tmp_path/'compiled'
     assert json.loads((directory/'configuration.json').read_text())['compile'] is True
-    manifest = json.loads((directory/'manifest.json').read_text())['compilation']
+    manifest = json.loads((directory/'run.log').read_text().split('Compilation: ', 1)[1].splitlines()[0])
     assert manifest['enabled'] and manifest['backend'] == 'eager'
     assert len(manifest['targets']) == 9
     assert 'first kernel calls' in (directory/'run.log').read_text()
     assert json.loads((directory/'status.json').read_text())['restart_replay'] == 'bitwise'
     path.write_text(yaml.safe_dump(c.asdict(replace(config, compile=True))))
     assert c.main(common + ['--output', str(tmp_path/'eager'), '--no-compile']) == 0
-    assert json.loads((tmp_path/'eager/manifest.json').read_text())['compilation']['enabled'] is False
+    assert json.loads((tmp_path/'eager/configuration.json').read_text())['compile'] is False
 
 
 def test_compiler_failure_is_not_silently_retried_eager(source, config, tmp_path):
@@ -149,7 +149,7 @@ def test_native_inductor_radiating_intervals_and_restart(source, config):
         air1, sea1, report1 = c.advance(a1, air1, r1, sea1, 60, config)
         external0 += report0['external']; external1 += report1['external']
         upstream0 += report0['upstream']; upstream1 += report1['upstream']
-    from validation.coupled_compile.run import tensors
+    from tensor_comparison import tensors
     left = c.pack(a0, air0, r0, sea0, 'compare', {})
     right = c.pack(a1, air1, r1, sea1, 'compare', {})
     for (name, x), (other, y) in zip(tensors(left), tensors(right), strict=True):

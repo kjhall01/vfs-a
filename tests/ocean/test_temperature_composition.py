@@ -4,8 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 import pytest
 import torch
-sys.path[:0]=[str(Path(__file__).resolve().parents[2]/'validation/temperature_coordinate'),str(Path(__file__).resolve().parents[2]/'validation/ocean_column')]
-from resolution_mesh import setup
+from column_cases import setup
 from vfs.ocean.stratified import OceanSurfaceHeating,OceanSurfaceExchange,OceanSurfaceFluxes,TKEOcean,OceanBoundaryStress
 from vfs.ocean.stratified.tke_model import TKEState
 from vfs.ocean.temperature.model import TemperatureOcean

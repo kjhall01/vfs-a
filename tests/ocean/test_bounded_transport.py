@@ -12,11 +12,8 @@ from vfs.ocean.transport import HorizontalTransport, divergence
 def probe():
     torch.set_default_dtype(torch.float64)
     torch.set_num_threads(1)
-    path = Path(__file__).parents[2]/'tools/probe_ocean_bounded_transport.py'
-    spec = importlib.util.spec_from_file_location('bounded_ocean_probe', path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    import transport_cases
+    return transport_cases
 
 
 @pytest.mark.parametrize('scheme', ['donor', 'fct'])

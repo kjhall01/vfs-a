@@ -1,5 +1,5 @@
 """Independent finite-energy and affine oracles for research path work."""
-from test_linear_column import load, linear, harness
+from test_linear_column import linear, harness
 import torch
 import pytest
 from vfs.ocean import OceanColumn

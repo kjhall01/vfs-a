@@ -13,7 +13,7 @@ from vfs.geometry.mesh import VoronoiMesh
 from vfs.field import Field
 
 ROOT = Path(__file__).resolve().parents[2]
-SPEC = importlib.util.spec_from_file_location('capture_ocean', ROOT/'tools/capture_ocean.py')
+SPEC = importlib.util.spec_from_file_location('capture_ocean', ROOT/'tests/regression/capture_ocean.py')
 CAPTURE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CAPTURE)
 FIXTURES = ROOT/'tests/fixtures/ocean'

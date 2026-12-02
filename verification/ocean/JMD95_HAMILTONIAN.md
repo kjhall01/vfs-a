@@ -15,7 +15,7 @@ from vfs.ocean.jmd95 import JMD95Dynamics, checked_ssprk3
 model = Ocean(mesh, column, dynamics=JMD95Dynamics(), stepper=checked_ssprk3)
 ```
 
-See `examples/ocean_jmd95.py`. State remains the existing tensor-owned OceanState;
+See [Hamiltonian tests](../../tests/ocean/test_jmd95_hamiltonian.py). State remains the existing tensor-owned OceanState;
 mesh and column belong to the model. `JMD95Energy` owns the energy definition and
 its analytic derivatives. `JMD95Dynamics` pairs them with transport and reuses
 the existing ocean kinetic-metric rotation. Neither new module imports atmosphere.
@@ -184,100 +184,3 @@ acceptance policy, not a monotonicity, positivity or wave-CFL theorem. Negative
 Celsius temperature is allowed. Use the checked stepper explicitly; the generic
 Ocean facade does not automatically select it when a dynamics object changes.
 Other integrators need their own stage acceptance and energy-error assessment.
-
-## Evidence and reproduction
-
-[Machine-readable measurements](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/jmd95_results/results.json) contain every
-reported refinement, source SHA256s and the verification-driver hash. They contain
-no detailed machine inventory or large binary fields. New uploaded files are
-below 128 KiB. Geometry is regenerated from recorded deterministic mesh settings;
-bitwise cross-platform mesh reproduction is not claimed.
-
-```bash
-python -m pip wheel --no-deps --no-build-isolation . -w /tmp/jmd95-wheels
-python -m pip install --no-deps --force-reinstall /tmp/jmd95-wheels/*.whl
-# Copy tests, tools and examples OUTSIDE the checkout, then run there:
-python -I -m pytest tests --fixture-mode=portable -q
-python -I examples/ocean_jmd95.py
-python -I tools/verify_ocean_jmd95.py --output /new/nonexistent/jmd95-run
-```
-
-Local installed-wheel suite: **642 passed, one CUDA skip** (nine new tests).
-Local measurements use an installed wheel, CPU float64, one thread,
-PyTorch 2.15.0+cpu. The environment reuses existing scientific dependencies;
-it is not an independent fresh dependency-resolution test.
-
-| Check | Measurement |
-| --- | --- |
-| Maximum analytic/AD energy-gradient relative discrepancy | 6.11e-16 |
-| Spatial energy rate / sum of absolute local work | -7.08e-18 |
-| Order-4 anomaly energy vs independent order-24 integral | 1.23e-14 relative |
-| Flat / variable-bottom homogeneous-layer rest RMS acceleration | 6.37e-21 / 1.11e-19 m/s2 |
-| Pressure jump at u=+/-epsilon, epsilon=1e-3...1e-12 m/s | Exactly zero in these probes |
-| Full RHS difference at the smallest +/- velocity | 1.17e-16 m/s2 RMS; scales with epsilon |
-| SSPRK3 measured temporal orders | 2.971, 2.988 |
-
-The hydrostatic pressure reference independently integrates the archived EOS
-and its AD partials at physical heights. Horizontal T/S gradients are analytic
-spherical-coordinate fields; the force is a physical layer mean. Flat, fixed
-layer interfaces isolate active pressure accuracy from rotation and terrain.
-
-| Cells | Pressure RMS error (m/s2) | Reference RMS (m/s2) |
-| --- | --- | --- |
-| 64 | 1.03954e-9 | 1.08358e-7 |
-| 256 | 2.51128e-10 | 1.08376e-7 |
-| 1024 | 6.48409e-11 | 1.08375e-7 |
-
-The internal-wave check uses two homogeneous material layers (500/2500 m),
-T=17/4 degC, S=34/35.5, a 100 km sphere, no rotation and a degree-1 spherical
-mode. An independently evaluated hydrostatic pressure matrix gives the internal
-speed 3.76838 m/s and period 117898.9 s. Runs cover **0.05 period** (5894.94 s),
-with 0.1 m initial interface amplitude and dt<=30 s resolving the fast mode.
-
-| Cells | Endpoint projection error / initial amplitude | Delta H / initial perturbation energy |
-| --- | --- | --- |
-| 32 | 0.00339898 | 1.99e-5 |
-| 64 | 0.00169232 | 4.90e-6 |
-| 128 | 0.000878905 | 7.84e-6 |
-
-Volume, T and S inventory relative changes are at most 3.32e-16 in these runs.
-The much smaller total-energy relative changes (5.08e-15 to 2.06e-14) reflect
-an enormous constant background and must not replace the perturbation-energy
-normalization. Subtracting large background energies and EOS cancellation limit
-these tiny wave-energy differences. This is a short projection check; it does
-not establish many-period phase accuracy, damping, nonlinear wave stability or
-long-run conservation. No separate timestep extrapolation accompanies the spatial
-wave table. The separate 400 s timestep study uses dt40/20/10 and a dt1.25 reference,
-with a dt0.625 refinement discrepancy of 9.38e-15 in its nondimensional RMS norm.
-
-The rest cases have horizontally flat upper interfaces and homogeneous layers,
-with topography confined to the bottom layer. They do not qualify a smooth
-stratified profile crossing sloping coordinates or arbitrary terrain balance.
-
-Legacy same-environment ocean capture: **164 tensors exactly equal**. Corrected
-Gibbs portable comparison: **142** tensors; dry helper portable comparison:
-**93** tensors, both passed. All 97 pre-existing runtime Python files remain
-byte-identical to #30. Only two ocean runtime modules are added. Historical
-fixtures and exact/portable tolerance policies are untouched.
-
-Frozen scientific drivers intentionally reject added runtime modules. CI runs
-their pinned campaigns with the pinned e959b700 wheel after running the candidate's
-full installed suite and exact legacy comparisons. It then restores the candidate
-wheel for the new JMD95 example/probes. This preserves the old source-hash policy;
-the frozen campaign is not presented as a JMD95 validation. New probes hash the
-actual installed candidate source. Hosted CI status is reported in the PR.
-
-## Remaining development
-
-1. Measure many-period internal-wave phase/damping and rotating stratified flow;
-   resolve the joint rotation/kinetic consistency limitation from #28.
-2. Derive an ocean-specific bounded/mixing extension with an explicit energy
-   destination and continuous zero-velocity behavior. No atmospheric heat term
-   can be copied into this adiabatic potential-temperature budget.
-3. Derive and verify vertical remapping, mixing, convection, forcing and boundary
-   work before enabling those sources. Nonlinear EOS availability alone does
-   not qualify cabbeling/mixing energetics.
-4. Test smooth stratification over slopes, realistic coasts, larger meshes,
-   accelerators, compilation and longer backward trajectories. Current gradient
-   evidence is a selected CPU float64 one-step T-content direction; second
-   salinity derivatives at S=0 are not qualified.

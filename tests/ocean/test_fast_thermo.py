@@ -3,7 +3,6 @@ import sys
 from dataclasses import replace
 import torch
 import pytest
-from test_linear_column import load
 from test_lagged_column import lag
 from test_coupled_column import ocean,state
 # Loading by file keeps research helpers outside the installed public package.

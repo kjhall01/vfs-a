@@ -17,7 +17,7 @@ from workflows.coupled.device import (device_spec, dtype_spec, validate_precisio
     resolve_device, execution_context, runtime_manifest, synchronize)
 from workflows.pyam21.state import copy_tree
 from workflows.pyam21.radiation import reference_pressures
-from validation.coupled_device.run import tensors, equal, differences
+from tensor_comparison import tensors, equal, differences
 
 
 @pytest.mark.parametrize("value", ["mps:1", "meta", "cpu:0", "cuda:-1", "nonsense", None])
@@ -109,13 +109,11 @@ def test_cpu_device_cli_manifest_and_disk_restart(source, config, tmp_path, dtyp
     output = tmp_path / "cpu"
     assert c.main(["--source", str(source), "--config", str(path), "--device", "cpu",
                    "--dtype", dtype, "--threads", "1", "--output", str(output), "--smoke-no-radiation", "--preflight"]) == 0
-    manifest = json.loads((output / "manifest.json").read_text())
-    assert manifest["configuration"]["device"] == "cpu"
-    assert manifest["execution"]["device"] == "cpu"
-    assert manifest["configuration"]["dtype"] == manifest["execution"]["dtype"] == dtype
+    saved = json.loads((output / "configuration.json").read_text())
+    assert saved["device"] == "cpu" and saved["dtype"] == dtype
     assert "Execution:" in (output / "run.log").read_text()
     adapter, air, receiver, sea = c.build(config, source, None, smoke_no_radiation=True)
-    identity = c.fingerprint(config, adapter, {}, True)
+    identity = c.fingerprint(config, adapter, True)
     payload = c.pack(adapter, air, receiver, sea, identity, {})
     c.checkpoint(tmp_path / "restart.pt", payload)
     disk = torch.load(tmp_path / "restart.pt", weights_only=True, map_location="cpu")
@@ -134,38 +132,6 @@ def test_unavailable_cuda_logs_failure_before_build(source, config, tmp_path):
     status = json.loads((tmp_path / "failed/status.json").read_text())
     assert status["last_committed_seconds"] is None
     assert "CUDA requested but unavailable" in status["error"]
-
-
-@pytest.mark.parametrize("dtype", ["float64", "float32"])
-@torch.no_grad()
-def test_device_comparison_driver_real_scheduler_with_analytic_optics(source, config, tmp_path, dtype):
-    import numpy as np
-    from vfs.geometry.mesh.grid import _fibonacci_xyz
-    from validation.coupled_device.run import main
-    path = tmp_path / "config.yaml"
-    path.write_text(yaml.safe_dump(c.asdict(config)))
-    mesh = tmp_path / "mesh.npy"
-    np.save(mesh, _fibonacci_xyz(config.cells))
-    output = tmp_path / "comparison"
-    with patch("workflows.pyam21.radiation.build_radiation", radiating):
-        assert main(["--source", str(source), "--radiation-data", "synthetic", "--config", str(path),
-                     "--mesh", str(mesh), "--device", "cpu", "--dtype", dtype, "--reference-dtype", "float64",
-                     "--steps", "3", "--output", str(output)]) == 0
-    report = json.loads((output / "comparison.json").read_text())
-    assert report["status"] == "comparison_completed"
-    assert report["radiation_enabled"]
-    for mode in report["modes"].values():
-        assert mode["restart_bitwise"]
-        assert len(mode["intervals"]) == 3
-        assert mode["steady_median_seconds"] > 0
-    if dtype == "float64":
-        assert all(value.get("max_absolute", value.get("unequal")) == 0
-                   for value in report["state_differences"].values())
-    else:
-        assert report["modes"]["cpu"]["execution"]["dtype"] == "float64"
-        assert report["modes"]["device"]["execution"]["dtype"] == "float32"
-        assert any(value.get("max_absolute", 0) > 0 for value in report["state_differences"].values())
-    assert (output / "device/final.nc").is_file()
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda:0", "mps"])

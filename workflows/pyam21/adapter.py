@@ -9,7 +9,6 @@ from dataclasses import asdict, replace
 import hashlib
 import json
 import logging
-from pathlib import Path
 import torch
 import pyam21.constants as am2_constants
 from pyam21.physics.am2 import AM2Physics
@@ -189,16 +188,9 @@ class AM2Adapter:
             and moist.strat is not None and not moist.c.use_tau
         ):
             self.physics.moist = _CloudStageMoistProcesses(moist.c, moist.ras, moist.strat)
-        # Pin the restart to actual installed source, configuration and geometry.
-        root = Path(am2_constants.__file__).parent
-        source = {
-            str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in sorted(root.rglob("*.py"))
-        }
         config = dict(
             namelist=namelist,
             start=list(start),
-            source=source,
             hprime=float(hprime),
             thermo=asdict(model.dynamics.thermodynamics),
             gravity=model.dynamics.kernel.gravity,
@@ -207,7 +199,6 @@ class AM2Adapter:
             energy_mode=energy_mode,
             schema=4,
         )
-        # Existing standalone centered checkpoints use the original fingerprint.
         if model.transport.vertical_momentum != "centered":
             config["vertical_momentum"] = model.transport.vertical_momentum
         digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode())
@@ -295,7 +286,7 @@ class AM2Adapter:
         """The coupled NetCDF reader can independently validate the checkpoint grid."""
         if not verified_grid and payload["fingerprint"] != self.fingerprint:
             raise ValueError(
-                "restart geometry/configuration/PyAM21 source does not match"
+                "restart geometry or configuration does not match"
             )
         p = copy_tree(payload)
         state = PhysicsState(

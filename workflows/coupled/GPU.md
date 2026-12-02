@@ -25,11 +25,6 @@ snow and prognostic ice temperature as configured. CUDA never implicitly turns
 off radiation or substitutes a simpler physics package. `--compile` remains an
 independent option for the same nine tensor regions.
 
-The [project run records](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/handoff/index.md) include two-day
-float64 campaigns with real radiation tables on T4 (eager) and L4 (compiled)
-GPUs. These are user-reported runs. For a numerical comparison on a specific
-mesh and device, use the CPU/CUDA comparison below.
-
 **Float32 is experimental.** Full-physics CPU float32 checks pass, but a 32-cell,
 four-interval comparison at the default 1200/240/3600-second schedule has a
 maximum scaled eddy-content difference of about 0.167 from float64 (maximum
@@ -103,9 +98,7 @@ python -I workflows/coupled/campaign.py \
 
 The preflight executes all components, including fresh real-table radiation,
 writes a CPU-stored restart, reloads it onto the GPU and requires exact replay.
-It writes `run.log`, `manifest.json`, `status.json` and `preflight_restart.pt`.
-The manifest identifies device, GPU model/memory/capability, CUDA/PyTorch runtime,
-determinism policy, source hashes, radiation data hashes and physical settings.
+It writes `configuration.json`, `run.log`, `status.json` and `preflight_restart.nc`. Device and compilation details appear in the log.
 Unavailable hardware is an explicit logged failure before model construction.
 
 After qualification, start a fresh segment:
@@ -123,49 +116,6 @@ Use the same flags and a new output directory on resume, adding
 to absolute model day 14. Scheduler wall limits still apply. Choose a restart
 cadence in the YAML appropriate to those limits before starting a long run;
 an abrupt scheduler kill cannot run Python's last-good exception handler.
-
-## CPU/GPU comparison with all physical settings retained
-
-```bash
-python -I validation/coupled_device/run.py \
-  --config "$CONFIG" --mesh "$MESH" --source "$PYAM_SOURCE" \
-  --radiation-data "$RADIATION_DATA" --device "$DEVICE" --dtype "$DTYPE" \
-  --reference-dtype float64 --threads 4 \
-  --steps 4 --warmup 1 --output gpu-comparison
-```
-
-This runs the same saved mesh and configuration first on CPU, then the selected
-device, with explicit precision. Without `--reference-dtype`, the CPU reference
-uses the candidate dtype. The command above instead measures the combined
-device/precision difference from CPU float64. Real optical tables are mandatory. Four intervals at the
-default 1200/3600-second physics/radiation cadence include fresh/cache/cache/fresh
-radiation. A different cadence requires enough intervals to reach another fresh
-call. Progress is printed after each interval; partial failures are retained in
-`comparison.json`. Each mode saves a final NetCDF snapshot and checkpoint.
-
-The report includes every state/cache tensor's absolute and scaled difference,
-actual GM–Redi/decay/ALE counters, independent total-energy/water/salt inventories,
-accumulated boundary forcing, local residuals, exact disk restart replay, GPU
-allocated-memory peak and synchronized timing. `comparison_completed` means the
-measurement/replay procedure completed; it is not a scientific pass threshold
-for CPU/CUDA field differences. Inspect the reported differences and budgets.
-Inventory reductions use each mode's native precision; FP32 budget residuals
-include diagnostic rounding. Tensor difference reporting promotes copies to
-CPU float64 without changing the simulation. CPU and GPU arithmetic need not be bitwise equal. Native solver checks remain
-active and any rejection fails the comparison.
-
-Setup and warmup are reported separately. Advance timings wait for CUDA work to
-finish and exclude diagnostic/NetCDF/checkpoint output. Fresh-radiation intervals
-can cost substantially more than cache hits, so inspect the individual timings
-and use more intervals for a representative throughput estimate.
-
-Repeat with `--compile --output gpu-compiled-comparison` to test native
-Inductor, including its warmup cost. The installed PyTorch/compiler stack must
-support the selected backend; compilation errors remain visible. Start with
-`--no-compile` on MPS. For an eager/compiled comparison on the same GPU, the existing
-`validation/coupled_compile/run.py` also accepts `--device` and `--dtype` and now
-synchronizes its timing boundaries. It holds both model copies in GPU memory;
-the CPU/CUDA comparison above runs one mode at a time.
 
 ## Focused GPU regression tests
 
@@ -193,42 +143,9 @@ The upstream climatology reader still interpolates prescribed records on the
 host and transfers profiles, so this is not a claim of zero host work/transfers.
 
 Checkpoints store tensors on CPU and `unpack` explicitly restores device
-placement. Storage portability does not bypass configuration/source/runtime
-fingerprints: begin a **fresh run** when switching from the older CPU branch,
-device, dtype, hardware/runtime identity or compilation policy. This pass does not
-migrate the existing Mac checkpoint into a CUDA continuation.
+placement. NetCDF continuation verifies the grid, clock, tensor layout and precision before accepting the state.
 
 Eager checks, iterative solves and scalar diagnostics still synchronize with
 the host. They remain in place for this correctness pass; GPU speedup is not
 guaranteed. Subsequent optimization should use the measured profile while
 retaining the same budgets, checks and active physical processes.
-
-## Diagnosing an endpoint/tendency rejection
-
-For `PyAM21 endpoint and tendencies disagree beyond roundoff`, keep the failed
-segment's `last_good_restart.nc` (legacy `.pt` is also accepted), `manifest.json` and `configuration.json`.
-The message alone does not distinguish a physics inconsistency from accumulated
-roundoff. Do not disable the check or change precision to continue this state.
-
-On the original GPU/runtime and unchanged model checkout, run:
-
-```bash
-python -u -I tools/diagnose_pyam21_endpoint.py \
-  --repo . --failed-run /path/to/failed-segment \
-  --source "$PYAM_SOURCE" --radiation-data "$RADIATION_DATA" \
-  --mesh "$MESH" --output /path/to/new-endpoint-diagnostic
-```
-
-This reuses the failed segment's complete configuration, compilation choice,
-real radiation and normal restart identity check. It advances one interval via
-the existing preflight. If the error recurs, `endpoint_failure.json` reports each
-field's discrepancy, unchanged tolerance and worst cell/level. The accompanying
-`endpoint_failure.pt` saves selected full columns and their actual PyAM21 moist
-inputs for independent investigation. The original exception is re-raised;
-`replay/status.json` remains failed. The tool exits successfully only to indicate
-a completed capture, or a completed preflight if the failure did not reproduce.
-
-The tool is under `tools/`, outside the campaign's hashed source directories.
-It can be fetched separately into an unchanged checkout: no model-source update
-or restart fingerprint bypass is needed. If the same-device run does not match
-the original source/runtime identity, the ordinary restart guards still reject.

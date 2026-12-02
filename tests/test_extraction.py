@@ -16,7 +16,7 @@ def load(path):
 
 
 def test_checkpoint54_fixture_equivalence_without_runtime_autograd(fixture_mode):
-    checker = load(ROOT / "tools/check_baseline.py")
+    checker = load(ROOT / "tests/regression/check_baseline.py")
     with patch("torch.autograd.grad", side_effect=AssertionError("runtime autodiff")):
         actual = checker.capture(checker.imports())
     expected = checker.reference_policy().load_reference("corrected-gibbs-v1")

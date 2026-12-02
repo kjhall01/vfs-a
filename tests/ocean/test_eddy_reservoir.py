@@ -6,13 +6,9 @@ import pytest
 import torch
 from dataclasses import replace
 
-sys.path[:0] = [
-    str(Path(__file__).resolve().parents[2] / "validation/temperature_coordinate"),
-    str(Path(__file__).resolve().parents[2] / "validation/ocean_column"),
-]
 from vfs.ocean.temperature.eddy_energy import EddyState
 from vfs.ocean.temperature.eddy import GMRedi
-from eddy_campaign import make
+from column_cases import eddy_front as make
 from vfs.ocean.temperature.roquet import (
     RoquetOcean,
     RoquetMixing,
@@ -107,7 +103,7 @@ def test_redi_refreshes_slopes_after_gm_and_preserves_density_nullspace():
 
 
 def test_reservoir_survives_forcing_mixing_dynamics_and_ale():
-    from complete_campaign import make as forced_case
+    from column_cases import forced_column as forced_case
 
     torch.set_default_dtype(torch.float64)
     torch.set_num_threads(1)

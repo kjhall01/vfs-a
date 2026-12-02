@@ -38,7 +38,6 @@ See [contributing](CONTRIBUTING.md) for the complete test environment.
 | `vfs.DryAtmosphere` | Conservative dry dynamics; SSPRK3 | [Dry atmosphere](examples/dry_atmosphere.py) |
 | `vfs.MoistAtmosphere` | Entropy and water contents; bounded SSPRK3 with matched energy work | [Moist atmosphere](examples/moist_atmosphere.py) |
 | `vfs.ocean.stratified.StratifiedOcean` | Active temperature/salinity, JMD95 density, bounded transport, optional energy-closing ALE | [Stratified ocean](examples/ocean_stratified.py) |
-| `vfs.ocean.Ocean` | Configurable layered equations and source objects | [Layered reference](examples/ocean_reference.py), [constant density](examples/ocean_conservative.py), [centered JMD95](examples/ocean_jmd95.py) |
 
 The atmosphere uses a hybrid pressure Charney–Phillips column. The ocean uses
 layer thicknesses and layer-centered thermodynamic contents. Both store horizontal
@@ -79,9 +78,6 @@ or timestep recommendations for other resolutions.
   [device guide](workflows/coupled/GPU.md). Short runs establish throughput
   and budget behavior for their particular configuration. Climate fidelity
   requires longer integrations and comparison with observations.
-- For a forced ocean without atmospheric physics, see the examples for
-  [wind stress](examples/ocean_boundary_stress.py), [radiative heating](examples/ocean_radiation.py)
-  and [surface fluxes](examples/ocean_surface_fluxes.py).
 
 ## Documentation
 
@@ -90,7 +86,6 @@ or timestep recommendations for other resolutions.
 - [Timestepping](docs/CURRENT_PATHS.md) and [package structure](docs/PACKAGE_OWNERSHIP.md)
 - [Atmospheric initialization](docs/PHYSICAL_FIELDS_API.md) and [moist API](docs/MOIST_MODULE_API.md)
 - [Stratified ocean API](docs/OCEAN_INTEGRATION.md)
-- [Numerical verification](verification/README.md) and [historical results](docs/HISTORY.md)
-
+- [JMD95 energy derivation](verification/ocean/JMD95_HAMILTONIAN.md)
 - [Compatible atmosphere/ocean rotation](docs/COMPATIBLE_ROTATION.md)
 - [Equiangular grid diagnostics and operators](docs/EQUIANGULAR_GRID.md)

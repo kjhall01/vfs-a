@@ -6,9 +6,8 @@ import sys
 import pytest
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "validation/temperature_coordinate"))
 from vfs.ocean.temperature.eddy import GMRedi, LocalEddyEnergyError
-from eddy_campaign import make
+from column_cases import eddy_front as make
 from vfs.ocean.temperature.eddy_energy import EddyMixingLength
 from vfs.ocean.transport import divergence
 

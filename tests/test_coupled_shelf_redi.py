@@ -234,7 +234,7 @@ def test_prognostic_partial_columns_through_coupling_ale_and_disk_restart(
         wet = (active & domain.wet_cell[:, None]).cpu().numpy()
         np.testing.assert_array_equal(ds.ocean_layer_depth.notnull()[0], wet)
         np.testing.assert_array_equal(ds.ocean_reference_thickness > 0, wet)
-    identity = c.fingerprint(cfg, adapter, {}, False)
+    identity = c.fingerprint(cfg, adapter, False)
     path = tmp_path / "restart.nc"
     c.save_restart(path, adapter, air, receiver, sea, identity, {})
     restored_air, restored_sea, _ = c.unpack(c.read_checkpoint(path), adapter, receiver, sea, identity)

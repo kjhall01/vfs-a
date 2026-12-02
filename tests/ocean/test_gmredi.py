@@ -6,10 +6,6 @@ from unittest.mock import patch
 import pytest
 import torch
 
-sys.path[:0] = [
-    str(Path(__file__).resolve().parents[2] / "validation/temperature_coordinate"),
-    str(Path(__file__).resolve().parents[2] / "validation/ocean_column"),
-]
 from vfs.ocean.temperature.roquet import RoquetOcean
 from vfs.ocean.temperature.eddy import GMRedi
 from vfs.ocean.temperature.eddy_energy import EddyState
@@ -177,7 +173,7 @@ def test_combines_with_resolved_step(mesh):
 
 
 def test_rejects_redi_negative_tracer_without_mutating_input():
-    from eddy_campaign import make
+    from column_cases import eddy_front as make
 
     torch.set_default_dtype(torch.float64)
     m, state = make()
@@ -196,7 +192,7 @@ def test_rejects_redi_negative_tracer_without_mutating_input():
 
 
 def test_positive_redi_transports_sharp_stores_without_clipping():
-    from eddy_campaign import make
+    from column_cases import eddy_front as make
 
     torch.set_default_dtype(torch.float64)
     m, state = make()

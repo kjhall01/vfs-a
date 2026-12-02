@@ -4,9 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 import pytest
 import torch
-sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'validation/ocean_column'))
-sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'validation/temperature_coordinate'))
-from resolution_mesh import setup
+from column_cases import setup
 from vfs.ocean.temperature.model import TemperatureOcean
 from vfs.ocean.temperature.physics import TemperatureMixing,heat
 from vfs.ocean.mixing.lagged import SubcycledLaggedClosure

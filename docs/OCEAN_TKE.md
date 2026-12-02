@@ -5,11 +5,6 @@ vertical turbulence closure. The original ocean state, dynamics, remapper and
 defaults are unchanged. This is an experimental prescribed-mixing-length closure,
 not a calibrated mixed-layer model or a GOTM implementation.
 
-The [forced-column campaign](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/COLUMN_CAMPAIGN.md) finds that
-active scalar mixing exhausts a local TKE reservoir and rejects within minutes
-in the tested stratified wind-driven columns. Sustained mixed-layer evolution
-is not qualified. Momentum/TKE-only controls complete 48 hours with closed budgets.
-
 ```python
 from vfs.ocean.stratified import TKEOcean, TKEClosure
 
@@ -30,7 +25,6 @@ and surface heating, then vertical physics.
 This is first-order operator splitting, even though the dynamics uses SSPRK3.
 `closure=None` transports/remaps k without vertical production, mixing or decay.
 `remap_with_report` returns separate resolved-ocean and TKE energy ledgers.
-Run [the example](../examples/ocean_tke.py) with an installed wheel.
 
 ## Closure
 
@@ -193,8 +187,7 @@ reported separately and is not repaired by this closure.
 The standard one-equation structure is described in the
 [GOTM scientific manual](https://gotm.net/manual/stable/pdf/a4.pdf).
 The finite-step transfers and adjacent-layer buoyancy allocation above are specific to
-this implementation. [Local qualification results](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/LOCAL_TKE_BUOYANCY.md)
-separate budget evidence from physical-validation gaps.
+this implementation.
 
 ## Energy-limited local scalar exchange
 
@@ -230,5 +223,3 @@ coefficient.
 (default 0.5, strictly between zero and one). It does not change the energy
 acceptance test or represent a physical mixing efficiency. Its sensitivity is
 examined in the [sustained campaign](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/SUSTAINED_MIXING.md).
-See the [startup proposal](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/TKE_STARTUP_DESIGN.md) for a
-separately budgeted surface TKE source; it is not implemented here.

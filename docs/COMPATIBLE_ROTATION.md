@@ -12,8 +12,7 @@ mesh = VoronoiMesh(n_cells=1024, lloyd_iters=20,
 
 The same mesh can be supplied to `DryAtmosphere`, `MoistAtmosphere`, or the
 constant-density/JMD95 ocean dynamics, including `StratifiedOcean`. No atmosphere
-code is imported by the ocean. `examples/compatible_rotation.py` initializes and
-advances a small dry JW case using the installed API.
+code is imported by the ocean.
 
 The default `rotation_scheme="legacy"` retains the historical numerical path.
 Select the scheme when constructing geometry; changing the string afterward
@@ -73,6 +72,3 @@ Jacobi identity, or long-run stability. Baroclinic and vertical terms remain par
 of those broader budgets. Generic legacy `Ocean` reference equations have their
 own energy/transport formulation and are not qualified by these checks.
 GPU, compiled execution and long backward trajectories remain unqualified.
-
-See [correction measurements](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/ROTATION_CORRECTION.md) and
-[the preceding diagnostic](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/ROTATION_PV_AUDIT.md).

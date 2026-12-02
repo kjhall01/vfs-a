@@ -86,7 +86,7 @@ def test_coastal_runoff_ice_and_restart(config, source, tmp_path):
     current = c.inventories(adapter, air, receiver, sea)
     assert abs(current["water"] - initial["water"]) < 1e-8
     assert abs(current["salt"] - initial["salt"]) < 1e-9
-    identity = c.fingerprint(config, adapter, {}, False)
+    identity = c.fingerprint(config, adapter, False)
     payload = c.pack(adapter, air, receiver, sea, identity, {})
     path = tmp_path / "restart.pt"
     c.checkpoint(path, payload)
@@ -150,7 +150,7 @@ def test_restart_identity_includes_bathymetry(source, config):
     geometry = dict(land=mask, height_m=mask * 500., depth_m=np.full(n, 200.))
     def ident():
         adapter, *_ = c.build(config, source, None, geography=geometry, smoke_no_radiation=True)
-        return c.fingerprint(config, adapter, {}, True)
+        return c.fingerprint(config, adapter, True)
     first = ident()
     geometry["depth_m"][0] -= 1.
     assert ident() != first

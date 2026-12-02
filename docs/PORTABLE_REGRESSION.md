@@ -1,15 +1,10 @@
 # Portable fixture regression
 
-Portable mode implements the reviewed budgets in the
-[911aada investigation](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/docs/CI_911AADA_INVESTIGATION.md). It checks CPU float64
-forward regression across the measured environments, not scientific accuracy,
-GPU behavior, long integrations or full backward rollouts. Both frozen fixtures and their retained tolerances are unchanged. Exact comparison is still the default
-in pytest and both tools; select `--fixture-mode=portable` or `--mode portable`
-explicitly. Exact failures remain failures, with no automatic fallback.
+The portable tests compare CPU float64 outputs with frozen numerical references. Pass `--fixture-mode=portable` to apply the tolerances below. Exact mode compares the outputs bit for bit.
 
 ## Mapping and budgets
 
-[`fixture_quantities.json`](../tools/fixture_quantities.json) explicitly maps
+[`fixture_quantities.json`](../tests/regression/fixture_quantities.json) explicitly maps
 the original 372 leaves (335 tensors) to a quantity and component count. The
 retained subset checks 235 tensors; the 100 canonical-core tensors were explicitly
 retired with that removed algorithm, without rewriting the archive. Unknown paths,
@@ -26,13 +21,13 @@ scale. `eps` is float64 machine epsilon; `128 eps = 2.842170943040401e-14`.
 
 | Category | tau | Scope / rationale |
 | --- | ---: | --- |
-| state | 5e-13 | Ordinary states/geopotential; observed maximum 1.291e-13 |
-| dry_helper | 5e-13 | Dry helpers/norms/forces; observed 7.311e-14 |
-| tendency | 2e-12 | Ordinary tendencies, including cancellation; observed 4.272e-13 |
-| gradient | 2e-13 | Analytic gradients by field/species; observed 1.683e-14 |
+| state | 5e-13 | Ordinary states/geopotential |
+| dry_helper | 5e-13 | Dry helpers/norms/forces |
+| tendency | 2e-12 | Ordinary tendencies, including cancellation |
+| gradient | 2e-13 | Analytic gradients by field/species |
 | inventory | 128 eps | Mass/species/tracer reductions |
-| ledger | 128 eps | Amounts, integrated fluxes and beta; observed 1.766e-15 |
-| energy | 2e-13 | Extensive totals/components; observed 1.233e-14 |
+| ledger | 128 eps | Amounts, integrated fluxes and beta |
+| energy | 2e-13 | Extensive totals/components |
 | jw_thermal | 1e-11 | JW initial/final mtheta only; differenced initialization |
 | jw_tendency | 2e-10 | JW momentum/thermal RHS only; propagated initialization error |
 | limiter_force | 1e-9 | Small force correction only, not full momentum tendency |
@@ -42,10 +37,7 @@ scale. `eps` is float64 machine epsilon; `128 eps = 2.842170943040401e-14`.
 | rotation_work | 128 eps | Scale is reference work_abs_scale in each formulation's units |
 | rotation_relative | 128 eps | Absolute bound on an already normalized residual (S=1) |
 
-The investigation records observed maxima, absolute allowances and justification
-for the narrowly scoped JW/limiter budgets. These are provisional regression
-budgets supported by the sampled CPUs/backends, not universal error bounds.
-Integer/None metadata uses the separate `exact` category.
+Integer and optional metadata use exact comparisons.
 
 ## Independent checks
 
@@ -75,20 +67,6 @@ species scaling, structures, nonfinite values and each invariant. Perturbations
 below numerical budgets also demonstrate independent mask, ledger, positivity,
 heat and work-identity rejection.
 
-## CI and reproduction
+## Running the comparisons
 
-Follow [CONTRIBUTING.md](../CONTRIBUTING.md) to install a wheel and copy tests,
-tools and examples outside the checkout. Required CI runs the complete portable
-pytest suite (including both fixture tests), both portable standalone tools and
-the MoistAtmosphere example. Separate exact steps are informational and preserve
-nonzero exit codes, failure JSON/JUnit and explicit step outcomes in the summary.
-The job cannot pass a failed portable check. Branch-protection settings are not
-changed by this workflow.
-
-Reports include per-category maximum budget usage and invariant metrics.
-`tools/record_environment.py` records CPU, backend build/dispatch details,
-thread controls, dependencies and installed import path. Artifacts retain both
-modes separately. For differences across **all** tensors, run
-`tools/audit_fixture_differences.py --report audit.json`; the diagnostic
-collector's completion alone is not a regression pass. See
-[current validation](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/docs/PORTABLE_REGRESSION_RESULTS.md) for actual runs.
+Use `python -m pytest tests --fixture-mode=portable` from the repository root. The suite checks the saved atmospheric and ocean references, budgets, positivity and relevant work identities. Select `--fixture-mode=exact` for bitwise comparisons in a matching environment. See [Contributing](../CONTRIBUTING.md) for the installed-wheel procedure.

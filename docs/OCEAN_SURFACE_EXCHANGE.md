@@ -121,7 +121,3 @@ resolved Hamiltonian; a TKE-carrying boundary is not implemented.
 For radiation use `shortwave` and `surface_heat` on `OceanSurfaceHeating`.
 Do not supply the same sensible/latent flux there and in `OceanSurfaceFluxes`.
 Defaults remain unchanged; configuring exchange alone applies no forcing.
-
-Run [the prescribed-flux example](../examples/ocean_surface_fluxes.py). It uses
-synthetic supplied fluxes, not an atmospheric bulk law. See
-[qualification](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/SURFACE_EXCHANGE.md) for evidence and scope.

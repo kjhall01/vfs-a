@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import pytest
 import torch
 
@@ -64,13 +62,7 @@ def test_split_face_work_and_flux():
 
 
 def test_budgeted_ale_merge_and_shear():
-    root = Path(__file__).resolve().parents[2] / "validation"
-    from pytest import MonkeyPatch
-
-    with MonkeyPatch.context() as paths:
-        for name in ("ocean_column", "temperature_coordinate"):
-            paths.syspath_prepend(str(root / name))
-        from vfs.ocean.temperature.roquet import RoquetEnergy, RoquetFreezingEOS
+    from vfs.ocean.temperature.roquet import RoquetEnergy, RoquetFreezingEOS
     depth, target, cells = shelf()
     h = tensor([[8, 12, 2], [11, 10, 9], [0, 0, 0]])
     t = tensor([[17, 9, 4], [14, 8, 5], [0, 0, 0]])
@@ -157,12 +149,9 @@ def test_kinetic_derivative_and_pressure_work():
     assert work.abs() < 1e-8
 
 
-def test_energy_settlement_has_independent_endpoint_budget(monkeypatch):
+def test_energy_settlement_has_independent_endpoint_budget():
     from vfs.ocean.partial_cell_eddy import ShelfRedi, advance_gm_roquet
 
-    root = Path(__file__).resolve().parents[2] / "validation"
-    for name in ("ocean_column", "temperature_coordinate"):
-        monkeypatch.syspath_prepend(str(root / name))
     from vfs.ocean.temperature.roquet import RoquetEnergy, RoquetFreezingEOS
 
     depth, h, cells = shelf()
@@ -220,13 +209,10 @@ def test_one_layer_and_missing_neighbors():
 
 
 @pytest.mark.parametrize("gradient, acceleration_limit", [(0.0, 1e-16), (0.003, 2e-9)])
-def test_hydrostatic_rest_on_merged_shelf(gradient, acceleration_limit, monkeypatch):
+def test_hydrostatic_rest_on_merged_shelf(gradient, acceleration_limit):
     from types import SimpleNamespace
     from vfs.ocean.partial_cell_dynamics import pressure_transport
 
-    root = Path(__file__).resolve().parents[2] / "validation"
-    for name in ("ocean_column", "temperature_coordinate"):
-        monkeypatch.syspath_prepend(str(root / name))
     from vfs.ocean.temperature.roquet import RoquetEnergy, RoquetFreezingEOS
 
     depth = tensor([603, 2500])
@@ -262,15 +248,12 @@ def test_hydrostatic_rest_on_merged_shelf(gradient, acceleration_limit, monkeypa
 
 @pytest.mark.parametrize("scheme", ["donor", "fct"])
 def test_native_shelf_carries_tracer_and_tke_through_variable_layer_count(
-    monkeypatch, scheme
+    scheme
 ):
     from test_continuity_momentum import channel
     from vfs.ocean.shelf_state import ShelfState
     from vfs.ocean.continuity_momentum import reconstruct_cell_velocity
 
-    root = Path(__file__).resolve().parents[2] / "validation"
-    for directory in ("ocean_column", "temperature_coordinate"):
-        monkeypatch.syspath_prepend(str(root / directory))
     from vfs.ocean.temperature.roquet import RoquetEnergy, RoquetFreezingEOS
 
     depth, h, cells = shelf()
