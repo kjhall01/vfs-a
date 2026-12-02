@@ -18,43 +18,29 @@ from .conservative import ConstantDensityDynamics
 from .jmd95_energy import JMD95Energy
 
 
-class JMD95Dynamics(nn.Module):
-    """Adiabatic, hydrostatic material layers with active potential T and S.
+class ActiveTracerDynamics(nn.Module):
+    """Shared active-tracer momentum and transport with a specified energy functional."""
 
-    Use with ``Ocean(..., dynamics=JMD95Dynamics(), stepper=checked_ssprk3)``.
-    No vertical remap/mixing, convection, wetting/drying, forcing or open boundary.
-    Centered transport is not monotone or positivity preserving. The checked
-    stepper rejects invalid full Euler stages without clipping or reducing dt.
-    Existing rotation/kinetic spatial-consistency limitations still apply.
-    """
-    eos = 'jmd95_fixed_datum'
-    energy_label = 'jmd95_hamiltonian'
-
-    def __init__(self, *, domain=None, gravity=OCEAN_GRAVITY, rho0=OCEAN_RHO0,
-                 omega=OCEAN_ROTATION_RATE, min_thickness=1e-3,
-                 T0=OCEAN_T0, S0=OCEAN_S0, quadrature_order=4):
+    def __init__(self, energy, *, domain, gravity, rho0, omega=OCEAN_ROTATION_RATE,
+                 min_thickness=1e-3):
         super().__init__()
-        if not math.isfinite(float(T0)) or not math.isfinite(float(S0)) or S0 < 0:
-            raise ValueError('reference T0 must be finite and S0 finite/nonnegative')
+        self.energy = energy
         self.domain = domain
         self.gravity, self.rho0 = float(gravity), float(rho0)
         self.min_thickness = float(min_thickness)
         self.mechanical = ConstantDensityDynamics(domain=domain, gravity=gravity,
             rho0=rho0, omega=omega, min_thickness=min_thickness)
-        self.energy = JMD95Energy(domain=domain, gravity=gravity, rho0=rho0,
-            T0=T0, S0=S0, quadrature_order=quadrature_order)
-
     def check_state(self, state):
         self.mechanical._check_state(state)
         for name in ('u_e', 'h', 'temp_h', 'salt_h', 'tracer_h'):
             value = getattr(state, name)
             if value is not None and not torch.isfinite(value).all().item():
-                raise FloatingPointError(f'JMD95 ocean {name} must be finite')
+                raise FloatingPointError(f'active-tracer ocean {name} must be finite')
         if (state.salt_h < 0).any().item():
-            raise FloatingPointError('JMD95 ocean requires nonnegative salinity; no clipping')
+            raise FloatingPointError('active-tracer ocean requires nonnegative salinity; no clipping')
         rho = self.energy.density(state)
         if not torch.isfinite(rho).all().item() or (rho <= 0).any().item():
-            raise FloatingPointError('JMD95 ocean density must be finite and positive')
+            raise FloatingPointError('active-tracer ocean density must be finite and positive')
 
     @staticmethod
     def centered_trace(mesh, concentration):
@@ -102,6 +88,29 @@ class JMD95Dynamics(nn.Module):
         return self.energy.density(state)
 
 
+class JMD95Dynamics(ActiveTracerDynamics):
+    """Adiabatic, hydrostatic material layers with active potential T and S.
+
+    Use with ``Ocean(..., dynamics=JMD95Dynamics(), stepper=checked_ssprk3)``.
+    No vertical remap/mixing, convection, wetting/drying, forcing or open boundary.
+    Centered transport is not monotone or positivity preserving. The checked
+    stepper rejects invalid full Euler stages without clipping or reducing dt.
+    Existing rotation/kinetic spatial-consistency limitations still apply.
+    """
+    eos = 'jmd95_fixed_datum'
+    energy_label = 'jmd95_hamiltonian'
+
+    def __init__(self, *, domain=None, gravity=OCEAN_GRAVITY, rho0=OCEAN_RHO0,
+                 omega=OCEAN_ROTATION_RATE, min_thickness=1e-3,
+                 T0=OCEAN_T0, S0=OCEAN_S0, quadrature_order=4):
+        if not math.isfinite(float(T0)) or not math.isfinite(float(S0)) or S0 < 0:
+            raise ValueError('reference T0 must be finite and S0 finite/nonnegative')
+        energy = JMD95Energy(domain=domain, gravity=gravity, rho0=rho0,
+            T0=T0, S0=S0, quadrature_order=quadrature_order)
+        super().__init__(energy, domain=domain, gravity=gravity, rho0=rho0,
+                         omega=omega, min_thickness=min_thickness)
+
+
 def checked_ssprk3(model, state, dt):
     """Shared SSPRK3, with acceptance of EVERY full Euler endpoint.
 
@@ -110,8 +119,8 @@ def checked_ssprk3(model, state, dt):
     or wave-stability theorem; centered transport can reject at any dt near S=0.
     No model mutation, automatic retries, clipping or timestep adaptation.
     """
-    if not isinstance(model.dynamics, JMD95Dynamics):
-        raise TypeError('checked_ssprk3 requires JMD95Dynamics')
+    if not isinstance(model.dynamics, ActiveTracerDynamics):
+        raise TypeError('checked_ssprk3 requires active-tracer dynamics')
     if model.sources:
         raise ValueError('JMD95 checked step currently supports unforced dynamics only')
     if not math.isfinite(float(dt)) or float(dt) <= 0:
