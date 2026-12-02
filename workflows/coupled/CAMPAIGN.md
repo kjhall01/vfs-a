@@ -1,6 +1,6 @@
 # One-year coupled aquaplanet
 
-The [coastal campaign guide](../../handoff/COASTAL_CAMPAIGN.md) covers island runs, prescribed coastlines and the paired A100 benchmark.
+The [coastal campaign guide](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/handoff/COASTAL_CAMPAIGN.md) covers island runs, prescribed coastlines and the paired A100 benchmark.
 
 The campaign advances the actual VFS moist atmosphere with PyAM21 physics,
 Roquet ocean dynamics/TKE mixing, GM–Redi, mesoscale energy feedback/decay,
@@ -16,7 +16,7 @@ very short edges. A shared kinetic-weighted reconstruction fixes that defect
 while retaining reciprocal impulses and the energy ledger. A fresh 256-cell
 radiation-off full-ocean run completes two days at the requested timesteps.
 This does not establish year-long or real-radiation stability. See the
-[debugging evidence and remaining limits](../../verification/atmosphere/pyam21/campaign/momentum-map/README.md).
+[debugging evidence and remaining limits](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/atmosphere/pyam21/campaign/momentum-map/README.md).
 
 ## CPU workers, ordered transport and sea-ice drag
 
@@ -57,7 +57,7 @@ $|F|(\Delta u)^2/2$ watts. The bounded moist stage returns this heat to the two
 neighboring columns at that same interface through their entropy contents and
 the Hamiltonian energy gradient. The additional tendency conserves total energy
 and produces entropy. The explicit RK update retains a finite-timestep energy
-residual. See the [day-100 replay](../../docs/PASS4_RESULTS.md#full-column-atmospheric-upwinding).
+residual. See the [day-100 replay](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/docs/PASS4_RESULTS.md#full-column-atmospheric-upwinding).
 
 ## Install and preflight
 
@@ -237,7 +237,7 @@ because fresh radiation occurs only on its configured cadence. It times advance
 calls, excluding NetCDF output and diagnostic inventories. Omitting
 `--radiation-data` explicitly selects a radiation-off benchmark; the production
 campaign still requires tables unless its smoke flag is explicitly selected.
-See [CPU measurements and qualification limits](../../verification/atmosphere/pyam21/campaign/compilation/README.md).
+See [CPU measurements and qualification limits](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/atmosphere/pyam21/campaign/compilation/README.md).
 
 ## Logging and verbosity
 
@@ -483,13 +483,13 @@ entropy boundary and then reject that same candidate in the final check.
 The tolerances are unchanged; unsuccessful solves report the worst column,
 residual relative to tolerance, and iteration count. Retain `run.log`,
 `configuration.json`, the mesh and `last_good_restart.nc` for diagnosis.
-See the [cold-column regression and checkpoint replay](../../verification/ocean/ale-cold-columns/README.md).
+See the [cold-column regression and checkpoint replay](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/ale-cold-columns/README.md).
 An additional near-tolerance stall was found in the user's later run. Once an
 actual stored candidate violates entropy, the projection now retains a zero
 entropy-change activation threshold for that column through the remaining
 iterations. This prevents an ineffective sub-ulp correction from repeating
 until the iteration cap. Final energy/entropy tolerances and the cap are unchanged.
-See the [active-constraint regression and replay](../../verification/ocean/ale-active-set/README.md).
+See the [active-constraint regression and replay](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/ale-active-set/README.md).
 For a single-interval diagnostic using the checkpoint's original radiation cache:
 
 ```bash

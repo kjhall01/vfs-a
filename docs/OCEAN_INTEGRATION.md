@@ -46,13 +46,13 @@ real remap. It is a usage demonstration, not a physical-accuracy benchmark.
 JMD95 supplies density. A bundled surface Gibbs fit supplies the caloric reference,
 using reference-composition salinity; this is not full TEOS-10. GSW is not required
 at runtime. The fit's domain, calibration and accuracy are documented in
-[seawater calorics](../verification/ocean/SEAWATER_CALORICS.md).
+[seawater calorics](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/SEAWATER_CALORICS.md).
 
 The adaptive remapper first projects potential enthalpy, salt, passives and edge
 momentum. It then applies layer-dependent temperature adjustments to close the
 column Hamiltonian while checking entropy nondecrease within roundoff. Rank,
 thermal-domain or nonlinear failures reject explicitly. The target grid is a
-caller choice. See [the formulation and measurements](../verification/ocean/ADAPTIVE_THERMAL_ALE.md).
+caller choice. See [the formulation and measurements](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/ADAPTIVE_THERMAL_ALE.md).
 
 ## Supported scope and unresolved limitations
 
@@ -84,4 +84,4 @@ long-backward, performance and long climate integrations are unqualified.
   directional checks do not establish gradients across all switching surfaces.
 
 
-See [ocean verification](../verification/ocean/README.md) for measurements and reproduction.
+See [ocean verification](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/README.md) for measurements and reproduction.

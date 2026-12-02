@@ -25,7 +25,7 @@ snow and prognostic ice temperature as configured. CUDA never implicitly turns
 off radiation or substitutes a simpler physics package. `--compile` remains an
 independent option for the same nine tensor regions.
 
-The [project run records](../../handoff/index.md) include two-day
+The [project run records](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/handoff/index.md) include two-day
 float64 campaigns with real radiation tables on T4 (eager) and L4 (compiled)
 GPUs. These are user-reported runs. For a numerical comparison on a specific
 mesh and device, use the CPU/CUDA comparison below.
@@ -36,7 +36,7 @@ maximum scaled eddy-content difference of about 0.167 from float64 (maximum
 specific eddy-energy difference 0.0753 J/kg). Completing
 a run is not evidence that its precision is adequate for a climate campaign.
 Use `--reference-dtype float64` in the comparison below. See the recorded
-[precision measurements](../../verification/atmosphere/pyam21/campaign/precision/README.md).
+[precision measurements](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/atmosphere/pyam21/campaign/precision/README.md).
 
 The lagged mixing budget uses `max(1e-9, 32*eps(dtype))`; reciprocal ice-drag
 Newton convergence uses `max(1e-12, 32*eps(dtype))`. The FP32 value is

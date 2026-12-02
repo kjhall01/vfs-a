@@ -3,7 +3,7 @@
 Run this experiment to exercise rain, snow, signed vapor, radiation, heat and
 stress between PyAM21 and grassland or open water. Each cell has one surface.
 Wet cells have a finite, thermally active, stationary 50 m liquid slab. For a restartable run with active ocean and sea ice, use the
-[coastal campaign](../../handoff/COASTAL_CAMPAIGN.md).
+[coastal campaign](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/handoff/COASTAL_CAMPAIGN.md).
 
 With VFS installed from this checkout and the pinned PyAM21 environment active,
 run a one-day CPU experiment from the repository root.

@@ -134,4 +134,4 @@ the new category state. No method here bypasses that limitation.
 
 Design context: [Icepack mechanical redistribution](https://cice-consortium-icepack.readthedocs.io/en/icepack1.5.0/science_guide/sg_mechanical.html).
 This prototype is much simpler and is not an implementation of that scheme.
-See [measured results](../../verification/ocean/sea-ice/ridging/README.md).
+See [measured results](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/sea-ice/ridging/README.md).

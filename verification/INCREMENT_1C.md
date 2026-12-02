@@ -2,12 +2,12 @@
 
 This is a small transport investigation, not atmospheric or coupled-energy
 qualification. PRs #13/#14 are merged. This delivery depends on unmerged #16's
-[approved stage extraction](SSPRK3_EXTRACTION_RESULTS.md). Numerical baseline
+[approved stage extraction](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/SSPRK3_EXTRACTION_RESULTS.md). Numerical baseline
 remains `8f5edc749bdd6fe3e0c54b74122d5ec8ab2a8648`; the separately approved
 interface commit is `ae132773e621671f70bfa6a698eebb1a82cffa94`. This dependent
 PR changes no numerical package source, fixtures or tolerances.
 
-Read [results and limitations](INCREMENT_1C_RESULTS.md), particularly the
+Read [results and limitations](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/INCREMENT_1C_RESULTS.md), particularly the
 constant-composition counterexample. Horizontal infrastructure is runnable;
 transport accuracy and constant-composition preservation are not qualified.
 Vertical/combined transport, terrain-rest construction and large campaigns

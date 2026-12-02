@@ -121,4 +121,4 @@ reject. Heat arriving through ice is represented in the common ocean–ice energ
 then redistributed by the existing phase operator on the next split step. For the prognostic ice reservoir and combined restart format,
 see the [campaign guide](CAMPAIGN.md).
 
-See [verification](../../verification/atmosphere/pyam21/coupled/README.md).
+See [verification](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/atmosphere/pyam21/coupled/README.md).

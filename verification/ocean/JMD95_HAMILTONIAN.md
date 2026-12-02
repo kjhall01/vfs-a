@@ -187,7 +187,7 @@ Other integrators need their own stage acceptance and energy-error assessment.
 
 ## Evidence and reproduction
 
-[Machine-readable measurements](jmd95_results/results.json) contain every
+[Machine-readable measurements](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/jmd95_results/results.json) contain every
 reported refinement, source SHA256s and the verification-driver hash. They contain
 no detailed machine inventory or large binary fields. New uploaded files are
 below 128 KiB. Geometry is regenerated from recorded deterministic mesh settings;

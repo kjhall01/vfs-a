@@ -97,8 +97,8 @@ subtracting the large thermal background.
   mixing length. Small CPU float64 runs and smooth derivatives are checked;
   GPU, long-rollout, float32 and coastal reconstruction accuracy are unqualified.
 
-[Qualification](../verification/ocean/BOUNDARY_STRESS.md) distinguishes independent
+[Qualification](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/BOUNDARY_STRESS.md) distinguishes independent
 constant-viscosity column references from spherical evolving-TKE smoke tests.
 
-[Bathymetry qualification](../verification/ocean/BATHYMETRIC_DRAG.md) records
+[Bathymetry qualification](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/BATHYMETRIC_DRAG.md) records
 along/across-slope reconstruction refinement, rest and coast checks.

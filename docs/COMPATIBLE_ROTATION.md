@@ -74,5 +74,5 @@ of those broader budgets. Generic legacy `Ocean` reference equations have their
 own energy/transport formulation and are not qualified by these checks.
 GPU, compiled execution and long backward trajectories remain unqualified.
 
-See [correction measurements](../verification/ocean/ROTATION_CORRECTION.md) and
-[the preceding diagnostic](../verification/ocean/ROTATION_PV_AUDIT.md).
+See [correction measurements](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/ROTATION_CORRECTION.md) and
+[the preceding diagnostic](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/ROTATION_PV_AUDIT.md).

@@ -1,6 +1,6 @@
 # Working on this extraction
 
-Read `handoff/index.md` and `docs/PASS4_RESULTS.md` (and pass-1 history) first.
+Start with `README.md` and `docs/README.md`. Use `docs/HISTORY.md` for earlier development evidence.
 
 - Preserve checkpoint-54 numerical expressions and defaults during packaging.
 - Current moist baseline is BoundedGibbs(base) with intrinsic heat release, not the
@@ -18,8 +18,8 @@ Read `handoff/index.md` and `docs/PASS4_RESULTS.md` (and pass-1 history) first.
   until dependencies are extracted and equivalence has been demonstrated.
 - Run focused tests and the fixture comparison after relevant changes. Test a
   wheel outside the checkout to exclude accidental source/research imports.
-- Update this handoff and results documentation; clearly distinguish tested
-  CPU/float64 forward behavior from untested GPU/long-run/backward behavior.
+- Update the affected user guide. Record verification results in the PR or CI
+  artifacts and distinguish CPU/float64 checks from GPU, long-run and backward checks.
 - Do not publish a repository/package or choose a license without user direction.
 
 - The new MoistAtmosphere facade requires positive vapor, matching the frozen

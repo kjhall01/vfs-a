@@ -120,6 +120,6 @@ Color scales are clipped at the 99th percentile and maps are subsampled for
 rendering only; metrics use every source grid point. Reference pole values are
 excluded from profiles because no pointwise FD answer is supplied there.
 
-Recorded results are linked from [RESULTS.md](RESULTS.md). No input dataset is
+Recorded results are linked from [RESULTS.md](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/validation/equiangular_wb2/RESULTS.md). No input dataset is
 committed. Files above the project's 128 KiB upload limit are omitted and listed
 in the result manifest rather than resized or silently included.

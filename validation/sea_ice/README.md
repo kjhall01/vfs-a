@@ -94,7 +94,7 @@ ocean/ice drag whose KE loss heats the common thermal store; add conservative
 ice transport; then a rheology with a provable discrete stress-work identity.
 The archive's EVP and global force correction have not been ported or qualified.
 
-See [verification](../../verification/ocean/sea-ice/README.md).
+See [verification](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/sea-ice/README.md).
 
 ## Separate compression mechanics prototype
 

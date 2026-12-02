@@ -54,7 +54,7 @@ order-one share of cell impulses. Division by their native mass made finite
 physics updates unstable. The corrected coupling uses the native KE ownership
 weights in a two-dimensional local least-squares fit and its exact transpose,
 on both sides of surface exchange. Packaged diagnostic/dynamics operators remain
-unchanged. See the [debugging evidence](../../verification/atmosphere/pyam21/campaign/momentum-map/README.md).
+unchanged. See the [debugging evidence](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/atmosphere/pyam21/campaign/momentum-map/README.md).
 
 ## Preserve the upstream energy residual
 

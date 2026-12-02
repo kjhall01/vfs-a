@@ -105,7 +105,7 @@ stability claim is supplied.
 The literature motivates the approach ([Jansen et al., 2019](https://doi.org/10.1029/2019MS001750));
 this is not that paper's complete scale-aware closure.
 
-See [current verification](../../verification/ocean/backscatter/instantaneous/README.md).
+See [current verification](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/backscatter/instantaneous/README.md).
 The parent report documents the superseded finite-step prototype.
 
 

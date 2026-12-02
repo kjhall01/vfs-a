@@ -113,7 +113,7 @@ SSPRK3 energy exactly conserved. Existing dry/vapor transfer lower bounds are
 unchanged; they are not input clipping or a new state floor. Vapor must already
 be strictly positive, and exact-zero-water dry equivalence is not established.
 
-Current [regression evidence](READABILITY_RESULTS.md) includes exact same-
+Current [regression evidence](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/docs/READABILITY_RESULTS.md) includes exact same-
 environment pre/post comparisons; [earlier readability measurements](HISTORY.md)
 remain historical evidence. See [all four timestep paths](CURRENT_PATHS.md) for
 conservative dry stepping and the distinct ARK4 split.

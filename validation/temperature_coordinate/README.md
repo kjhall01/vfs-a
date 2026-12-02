@@ -69,7 +69,7 @@ case is retained to expose finite-coordinate differences. Three repeated timing
 samples after warmup are exploratory CPU results, not a scaling campaign.
 
 Temperature-native layer heating and research TKE mixing are now available in
-`physics.py`; see [their campaign](../../verification/ocean/temperature-mixing/README.md).
+`physics.py`; see [their campaign](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/temperature-mixing/README.md).
 The optional [complete research composition](COMPOSITION.md) adds surface
 forcing and energy-corrected ALE, with a small composed backward smoke test. Heating still needs a nonlinear finite-energy solve; mixing in
 reference enthalpy still needs enthalpy-to-T inversion. The coordinate change
@@ -108,7 +108,7 @@ coordinate JVP, unchanged velocity tendency, an inverse-disabled step, conservat
 inventories, sharp-front backward smoke and domain rejection. Together with the
 ten existing quadrature tests, 14 focused checks pass. This is not a rerun of the
 full suite or full-model differentiability qualification. Source and compact raw
-results are retained under verification/ocean/temperature-coordinate.
+results are in the [temperature-coordinate archive](https://github.com/kjhall01/vfs-a/tree/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/temperature-coordinate).
 
 A separate [linear-density, constant-heat-capacity configuration](LINEAR.md)
 provides matching Hamiltonian derivatives, analytic mixing costs and algebraic

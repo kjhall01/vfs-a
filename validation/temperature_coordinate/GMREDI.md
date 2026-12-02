@@ -183,7 +183,7 @@ edges in mesh order; vertical transports are positive downward.
 | `gm_local_energy_residual`, `redi_local_energy_residual` | Local full-H change minus energy inflow, J |
 
 Run `eddy_campaign.py --front density|cold|warm --eddy-energy .1 --output FILE`.
-See [reservoir verification](../../verification/ocean/gmredi/ENERGY_RESERVOIR.md)
+See [reservoir verification](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/gmredi/ENERGY_RESERVOIR.md)
 for funded GM, energy-consuming and energy-releasing Redi, local budgets,
 whole-model composition and timestep refinement.
 
@@ -196,11 +196,11 @@ spatial convergence and energy-dependent coefficients remain open work.
 The optimization pass shares geometry only within a fixed-h/u call, rebuilds
 Redi slopes after GM, and avoids large redundant stencil/conjugate tensors.
 Validation of unchanged fields is reused; reservoir and funding checks remain
-explicit after each exchange. See [equivalence and timing](../../verification/ocean/gmredi/optimization/README.md).
+explicit after each exchange. See [equivalence and timing](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/gmredi/optimization/README.md).
 Algebraic regrouping can change roundoff, but no physical coefficient or limiter
 policy changes. No model/state cache survives into a later call.
 
-The [factored Redi implementation](../../verification/ocean/gmredi/factored/README.md)
+The [factored Redi implementation](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/gmredi/factored/README.md)
 now computes vertical derivatives per column, averages them onto active edges,
 and applies the matching transpose for both tracer and Hamiltonian energy flux.
 It avoids the eight-entry edge/tracer expansion while retaining the same
@@ -214,7 +214,7 @@ Do not also specify nonzero `kappa_gm`. All parameters are explicit; Redi keeps
 its separate coefficient and the original funding/CFL guards remain active.
 `EddyDissipation(timescale=...)` is a separate exponential decay-to-heat stage.
 It reuses the exact Roquet full-H heat solve, not heat/cp, and leaves turbulent
-TKE unchanged. See [feedback equations, usage, tests and timing](../../verification/ocean/gmredi/feedback/README.md).
+TKE unchanged. See [feedback equations, usage, tests and timing](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/gmredi/feedback/README.md).
 These closures are uncalibrated and opt-in; see the optional backscatter stage below.
 
 ## Optional deterministic backscatter
@@ -262,14 +262,7 @@ predictions. The scheme can choose a different funded streamfunction when
 constraints interact. Redi still evaluates its slopes on the accepted GM state
 and enforces its own energy budget.
 
-To time the mature-ocean case, run from the repository root with a CUDA device. Supply the original campaign manifest, checkpoint, exact
-mesh, and PyAM21 source tree.
-
-```bash
-python -I tools/benchmark_gm_funding.py \
-  --manifest "$RUN/manifest.json" --checkpoint "$RUN/last_good_restart.pt" \
-  --mesh "$MESH" --source "$PYAM21" --device cuda:0 --threads 4 --steps 8
-```
+The original mature-ocean CUDA timing used the [archived benchmark](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/tools/benchmark_gm_funding.py). To reproduce it, use the [development checkout](../../docs/HISTORY.md). Current campaign timings use the [coupled profiler](../../tools/PROFILE_COUPLED.md).
 
 The diagnostic checks checkpoint and mesh identity against the manifest, builds
 the campaign geometry, then reads only the ocean fields for the experiment.

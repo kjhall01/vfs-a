@@ -166,7 +166,7 @@ The benchmark loads the parent under the installed package namespace; a nominal
 subclass satisfies the facade's type check while preserving parent method resolution.
 It excludes initialization and warmup, times five interleaved calls, and reports
 exact state/report equivalence for the cached default. It is CPU-only and is not
-an estimate of coupled-model throughput. See [findings](../../verification/ocean/MIXING_COST.md).
+an estimate of coupled-model throughput. See [findings](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/MIXING_COST.md).
 
 ## Coupled column prototype
 
@@ -194,7 +194,7 @@ alternative face choice using the final residual formulation.
 `analyze_coupled.py` checks completion and equal endpoint times before comparing
 profiles. Six-minute filenames use `short-METHOD-DT.json`. Put the short and long outputs
 in the same selected directory to analyze them together. References
-are numerical, not analytic truth. See [equations and evidence](../../verification/ocean/COUPLED_COLUMN.md).
+are numerical, not analytic truth. See [equations and evidence](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/COUPLED_COLUMN.md).
 
 ## Linear EOS controls
 
@@ -222,4 +222,4 @@ physical state clipping, or full-H acceptance. The research work hook in
 `coupled.py` returns the original finite-work expression by default. Custom ocean
 factories cannot resume the original campaign checkpoints.
 
-See [findings and limitations](../../verification/ocean/LINEAR_EOS_CONTROL.md).
+See [findings and limitations](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/verification/ocean/LINEAR_EOS_CONTROL.md).
