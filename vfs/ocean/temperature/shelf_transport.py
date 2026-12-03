@@ -6,7 +6,7 @@ import torch
 
 from vfs.ocean.temperature.model import TemperatureOcean
 from vfs.ocean.partial_cells import layer_interfaces
-from vfs.ocean.transport import HorizontalTransport, TransportLedger, divergence
+from vfs.ocean.transport import CarrierOutflowError, HorizontalTransport, TransportLedger, divergence
 
 
 @dataclass(frozen=True)
@@ -82,8 +82,11 @@ class ShelfTransportReport:
 class ShelfTemperatureOcean(TemperatureOcean):
     """Use one split carrier graph for continuity, bounded CT/SA and pressure work."""
 
-    def __init__(self, ocean):
+    def __init__(self, ocean, *, ct_limiter="donor_entropy"):
         super().__init__(ocean)
+        if ct_limiter not in ("ordinary_fct", "donor_entropy"):
+            raise ValueError("unknown ocean temperature limiter")
+        self.ct_limiter = ct_limiter
         self.matched_openings = False
         self.limiter = HorizontalTransport(
             ocean.mesh,
@@ -91,8 +94,7 @@ class ShelfTemperatureOcean(TemperatureOcean):
             min_thickness=ocean.base.dynamics.min_thickness,
         )
 
-    def tendency_with_report(self, state, dt):
-        self.fields(state)
+    def _transport_ledger(self, state, dt):
         faces = SplitFluxGraph.build(state, self.ocean.domain)
         s, mesh = state, state.mesh
         cell_area = mesh.cell_area[:, None]
@@ -100,8 +102,51 @@ class ShelfTemperatureOcean(TemperatureOcean):
         i, j = faces.left, faces.right
         flux = faces.area * s.u_e.flatten()[faces.velocity_slot]
         ledger = self.limiter.advance_graph(
-            s, dt, (volume, i, j, flux), caloric_reference_K=273.15
+            s, dt, (volume, i, j, flux), caloric_reference_K=273.15 if self.ct_limiter == "donor_entropy" else None
         )
+        return faces, ledger
+
+    def entropy_probe(self, state, dt):
+        """One frozen horizontal Euler stage, sampled at output time."""
+        try:
+            faces, ledger = self._transport_ledger(state, dt)
+        except CarrierOutflowError:
+            # An instantaneous sample can require the same subdivision as dynamics.
+            if dt <= 1.0:
+                raise
+            return self.entropy_probe(state, dt * 0.5)
+        ct = state.temperature().flatten().double()
+        left, right = faces.left, faces.right
+        face = (ct[left] + ct[right]) * 0.5 + ledger.trace_change[:, 0].double()
+        transfer = dt * ledger.carrier.double()
+        # Take log ratios relative to each receiving or exporting cell. This
+        # avoids subtracting two domain-sized absolute entropy inventories.
+        kelvin = ct + 273.15
+        moved = torch.zeros_like(ct).index_add_(
+            0, left, -transfer * torch.log1p((face - ct[left]) / kelvin[left]))
+        moved.index_add_(0, right, transfer * torch.log1p((face - ct[right]) / kelvin[right]))
+        volume = ledger.volume.flatten().double()
+        active = ((state.h > 0) & self.ocean.domain.wet_cell[:, None]).flatten()
+        volume = volume[active]
+        new_ct = ledger.amounts[..., 0].flatten()[active].double() / volume
+        cp = self.ocean.reference.cp_theta
+        residual = cp * (volume * torch.log1p((new_ct - ct[active]) / kelvin[active]) - moved[active])
+        scale = state.column.rho0 / state.mesh.cell_area.double().sum()
+        initial_volume = (state.h.double() * state.mesh.cell_area.double()[:, None]).flatten()
+        inventory = scale * cp * (initial_volume[active] * torch.log1p(ct[active] / 273.15)).sum()
+        return dict(ocean_caloric_entropy_J_m2_K=float(inventory),
+                    ocean_entropy_probe_dt_s=dt,
+                    ocean_entropy_probe_net_J_m2_K=float(scale * residual.sum()),
+                    ocean_entropy_probe_deficit_J_m2_K=float(-scale * residual.clamp_max(0).sum()),
+                    ocean_entropy_probe_min_J_kg_K=float((residual / volume).min()))
+
+    def tendency_with_report(self, state, dt):
+        self.fields(state)
+        faces, ledger = self._transport_ledger(state, dt)
+        s, mesh = state, state.mesh
+        cell_area = mesh.cell_area[:, None]
+        i, j = faces.left, faces.right
+        flux = ledger.carrier
         base = self.ocean.energy.base
         gradients = base.gradients(s)
         metric = base.mechanical.metric(s)
