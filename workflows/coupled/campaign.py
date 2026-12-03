@@ -125,6 +125,7 @@ class CampaignConfig:
     gm_efficiency: float = 0.1
     gm_kinetic_fraction: float = 0.5
     redi_diffusivity_m2_s: float = 100.0
+    ocean_ct_limiter: str = "donor_entropy"
     shelf_redi: bool = False
     partial_cell_layers: bool = False
     matched_shelf_momentum: bool = False
@@ -199,6 +200,10 @@ class CampaignConfig:
         if (type(self.average_hours) not in (int, float) or not math.isfinite(self.average_hours)
                 or self.average_hours < 0 or not float(self.average_hours * 3600).is_integer()):
             raise ValueError("average_hours must express a nonnegative whole number of seconds")
+        if self.ocean_ct_limiter not in ("ordinary_fct", "donor_entropy"):
+            raise ValueError("unknown ocean_ct_limiter")
+        if self.ocean_ct_limiter == "ordinary_fct" and not self.shelf_redi:
+            raise ValueError("ordinary_fct requires the split-face shelf ocean")
         if self.matched_shelf_momentum and not (self.shelf_redi and self.partial_cell_layers):
             raise ValueError("matched_shelf_momentum requires partial_cell_layers and shelf_redi")
         if type(self.coupled_workers) is not int or self.coupled_workers not in (2, 4, 8):
@@ -640,7 +645,7 @@ def build(
     )
     if config.shelf_redi:
         from vfs.ocean.temperature.shelf_transport import ShelfTemperatureOcean
-        model.dynamics = ShelfTemperatureOcean(model.ocean)
+        model.dynamics = ShelfTemperatureOcean(model.ocean, ct_limiter=config.ocean_ct_limiter)
         if config.matched_shelf_momentum:
             install_opening_momentum(model)
     dz = rest_thickness(config).to(mesh.cell_area)
@@ -927,7 +932,7 @@ def inventories(adapter, air, receiver, sea):
     )
 
 
-def diagnostics(adapter, air, receiver, sea, ledger):
+def diagnostics(adapter, air, receiver, sea, ledger, config=None):
     current = inventories(adapter, air, receiver, sea)
     s = sea.coupled.ocean.ocean
     ice = sea.coupled.ice
@@ -941,10 +946,15 @@ def diagnostics(adapter, air, receiver, sea, ledger):
         land_diag = dict(land_water_kg_m2_global=float((A[l.land] * sea.land.water()).sum() / A.sum()),
                          runoff_kg_m2=ledger.get("runoff_kg_m2", 0.),
                          runoff_gravity_heat_J_m2=ledger.get("runoff_gravity_heat_J_m2", 0.))
+    entropy = {}
+    if config is not None and config.ocean_ct_limiter == "ordinary_fct":
+        stage_dt = config.ocean_dt * (0.5 if config.ocean_dynamics_integrator == "ssprk43" else 1.0)
+        entropy = receiver.H.model.dynamics.entropy_probe(s, stage_dt)
     wet_layers = wet[:, None] & (s.h > 0)
     peak_speed, peak_edge, peak_level = wet_ocean_peak(receiver.H.model, s)
     return dict(
         **land_diag,
+        **entropy,
         seconds=air.time_seconds,
         day=air.time_seconds / DAY,
         energy_minus_toa_J_m2=current["energy"]
@@ -1258,6 +1268,8 @@ def main(argv=None):
     resume.add_argument("--restart", action="store_true", help="continue the latest checkpoint in the existing run directory")
     parser.add_argument("--atmosphere-vertical-momentum", choices=("centered", "upwind"),
                         help="Vertical flux of horizontal wind at all atmospheric interfaces (overrides config)")
+    parser.add_argument("--ocean-ct-limiter", choices=("ordinary_fct", "donor_entropy"),
+                        help="Shelf ocean temperature flux limiter (overrides YAML)")
     parser.add_argument("--average-hours", type=float, help="surface time-mean interval in hours (default 6, 0 disables means)")
     parser.add_argument("--device", help="cpu, cuda, cuda:N, or mps (overrides YAML)")
     parser.add_argument("--dtype", choices=("float32", "float64"), help="Floating-point precision; MPS requires float32 (overrides YAML)")
@@ -1328,7 +1340,7 @@ def main(argv=None):
     if args.preflight and args.energy_trace:
         parser.error("--energy-trace does not support --preflight")
     override_keys = ("device", "dtype", "threads", "compile", "resident_coupled", "coupled_workers", "halo", "ice_stress_substeps", "resident_atmosphere", "continuity_halo", "fixed_mesh_transport", "overlap_dynamics", "average_hours",
-                     "atmosphere_vertical_momentum")
+                     "atmosphere_vertical_momentum", "ocean_ct_limiter")
     overrides = {name: getattr(args, name) for name in override_keys if getattr(args, name) is not None}
     if args.config:
         settings = read_config(args.config)
@@ -1533,7 +1545,7 @@ def main(argv=None):
         def emit_mean(start, stop, amounts):
             write_surface_mean(output / "averages", grid, clock, start, stop, amounts)
 
-        row = diagnostics(adapter, air, receiver, sea, ledger)
+        row = diagnostics(adapter, air, receiver, sea, ledger, config)
         fields, csv_last, nc_last = list(row), None, None
         if args.restart:
             fields, csv_last, nc_last = archive_previous_output(output, air.time_seconds, fields)
@@ -1733,7 +1745,7 @@ def main(argv=None):
                     )
                     logger.info("Wrote snapshot at day %.6f", seconds / DAY)
                 if seconds % (config.diagnostic_hours * 3600) == 0 or seconds == end:
-                    row = diagnostics(adapter, air, receiver, sea, ledger)
+                    row = diagnostics(adapter, air, receiver, sea, ledger, config)
                     writer.writerow(row)
                     f.flush()
                     append_diagnostics(output / "diagnostics.nc", row, adapter, identity)
@@ -1774,7 +1786,7 @@ def main(argv=None):
             dict(
                 status="completed" if end == config.days * DAY else "segment_completed",
                 wall_seconds=time.perf_counter() - start,
-                latest=diagnostics(adapter, air, receiver, sea, ledger),
+                latest=diagnostics(adapter, air, receiver, sea, ledger, config),
             ),
         )
         logger.info(
