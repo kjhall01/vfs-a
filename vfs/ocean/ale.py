@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 import torch
 
-from .jmd95 import JMD95Dynamics, checked_ssprk3
+from .jmd95 import ActiveTracerDynamics, checked_ssprk3
 
 
 def _edges(h):
@@ -201,8 +201,8 @@ class VerticalRemapper:
         return self._remap(model, state, target_h, report=True)
 
     def _remap(self, model, state, target_h, *, report):
-        if not isinstance(model.dynamics, JMD95Dynamics):
-            raise TypeError('VerticalRemapper requires JMD95Dynamics')
+        if not isinstance(model.dynamics, ActiveTracerDynamics):
+            raise TypeError('VerticalRemapper requires active-tracer dynamics')
         model.check_state(state)
         model.dynamics.check_state(state)
         if not isinstance(target_h, torch.Tensor) or target_h.shape != state.h.shape:

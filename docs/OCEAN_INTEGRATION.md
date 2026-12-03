@@ -37,9 +37,7 @@ is selected. Salt, entropy, volume and passive budgets use wet-cell mass weights
 energy terms are in joules, entropy in J/K, volume in m³, salt in kg times practical
 salinity, and tracer inventories in kg times tracer concentration.
 
-Run `python -I examples/ocean_stratified.py` after installing a wheel. The example
-uses only installed public package imports, advances three steps and performs a
-real remap. It is a usage demonstration, not a physical-accuracy benchmark.
+The [standalone example](../examples/ocean_stratified.py) uses the coupled campaign's Roquet EOS, Conservative Temperature and Absolute Salinity. Use the constructor above for JMD95.
 
 ## Thermodynamics and remapping
 

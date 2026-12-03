@@ -10,6 +10,16 @@ from column_cases import forced_column as make
 from test_jmd95_hamiltonian import mesh,case
 
 
+def test_constructor_skips_jmd95_and_surface_gibbs(mesh):
+    from vfs.ocean import OceanColumn
+
+    with patch('vfs.ocean.stratified.model.JMD95Dynamics', side_effect=AssertionError), \
+         patch('vfs.ocean.stratified.model.files', side_effect=AssertionError):
+        model = RoquetOcean(mesh, OceanColumn(3, total_depth=200.))
+    assert model.ocean.base.dynamics.energy is model.ocean.energy.base
+    assert model.ocean.base.dynamics.eos == 'roquet_freezing'
+
+
 @pytest.mark.parametrize('coast',[False,True])
 def test_energy_derivative_and_rhs(mesh,coast):
     old,s=case(mesh,coast);m=RoquetOcean(mesh,old.column,domain=old.domain)

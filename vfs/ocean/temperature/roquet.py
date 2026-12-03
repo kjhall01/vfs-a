@@ -9,6 +9,7 @@ import math
 import torch
 from vfs.ocean.helpers import nonzero_divisor
 from vfs.ocean.energy import ConstantDensityEnergy
+from vfs.ocean.jmd95 import ActiveTracerDynamics
 from vfs.ocean.jmd95_energy import JMD95Energy
 from vfs.ocean.stratified import StratifiedOcean,TKEState,OceanSurfaceHeating
 from vfs.ocean.stratified.equations import EntropyEnergy
@@ -167,16 +168,23 @@ class RoquetExchange(FastSurfaceExchange):
     _thermal_update=staticmethod(roquet_heat)
 
 
+class _RoquetCore(StratifiedOcean):
+    def __init__(self, mesh, column, domain, config):
+        base = RoquetEnergy(config, gravity=column.gravity, rho0=column.rho0, domain=domain)
+        dynamics = ActiveTracerDynamics(base, domain=domain, gravity=column.gravity, rho0=column.rho0)
+        dynamics.eos = 'roquet_freezing'
+        dynamics.energy_label = 'roquet_hamiltonian'
+        energy = RoquetEntropyEnergy(base, RoquetCaloric(config))
+        self._initialize(mesh, column, domain, dynamics, energy, remapper=None, warm_start=True)
+
+
 class RoquetOcean(TemperatureSystem):
     def __init__(self,mesh,column,*,config=None,domain=None,closure=None,boundary=None,heating=None,exchange=None,backscatter=None):
         config=RoquetFreezingEOS() if config is None else config
         if not isinstance(config,RoquetFreezingEOS):raise TypeError('RoquetFreezingEOS required')
         for value,kind in ((closure,RoquetMixing),(heating,RoquetHeating),(exchange,RoquetExchange)):
             if value is not None and not isinstance(value,kind):raise TypeError('use matched Roquet physics adapters')
-        ocean=StratifiedOcean(mesh,column,domain=domain,warm_start=True)
-        base=RoquetEnergy(config,gravity=column.gravity,rho0=column.rho0,domain=domain)
-        ocean.base.dynamics.energy=base;ocean.base.dynamics.eos='roquet_freezing';ocean.base.dynamics.energy_label='roquet_hamiltonian'
-        ocean.reference=RoquetCaloric(config);ocean.energy=RoquetEntropyEnergy(base,ocean.reference)
+        ocean = _RoquetCore(mesh, column, domain, config)
         super().__init__(ocean,closure=closure,boundary=boundary,heating=heating,exchange=exchange)
         self.config=config;self.remapper=LinearRemapper()
         self.hamiltonian=RoquetHamiltonian(self.energy)

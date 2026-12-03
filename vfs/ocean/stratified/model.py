@@ -39,11 +39,16 @@ class StratifiedOcean:
     def __init__(self, mesh, column, *, domain=None, remapper=None, warm_start=False, quadrature_order=4):
         dynamics = JMD95Dynamics(domain=domain, gravity=column.gravity, rho0=column.rho0,
                                  quadrature_order=quadrature_order)
+        data = json.loads(files(__package__).joinpath('surface-gibbs-reference.json').read_text())
+        reference = SurfaceGibbs(data, temperature_scale='IPTS-68')
+        self._initialize(mesh, column, domain, dynamics, EntropyEnergy(dynamics.energy, reference),
+                         remapper, warm_start)
+
+    def _initialize(self, mesh, column, domain, dynamics, energy, remapper, warm_start):
+        self.energy = energy
+        self.reference = energy.reference
         self.base = Ocean(mesh, column, domain=domain, dynamics=dynamics)
         self.mesh, self.column, self.domain = mesh, column, domain
-        data = json.loads(files(__package__).joinpath('surface-gibbs-reference.json').read_text())
-        self.reference = SurfaceGibbs(data, temperature_scale='IPTS-68')
-        self.energy = EntropyEnergy(dynamics.energy, self.reference)
         if remapper is not None and not isinstance(remapper, AdaptiveThermalRemapper):
             raise TypeError('use AdaptiveThermalRemapper or None')
         self.remapper = remapper

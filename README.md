@@ -37,7 +37,8 @@ See [contributing](CONTRIBUTING.md) for the complete test environment.
 | --- | --- | --- |
 | `vfs.DryAtmosphere` | Conservative dry dynamics; SSPRK3 | [Dry atmosphere](examples/dry_atmosphere.py) |
 | `vfs.MoistAtmosphere` | Entropy and water contents; bounded SSPRK3 with matched energy work | [Moist atmosphere](examples/moist_atmosphere.py) |
-| `vfs.ocean.stratified.StratifiedOcean` | Active temperature/salinity, JMD95 density, bounded transport, optional energy-closing ALE | [Stratified ocean](examples/ocean_stratified.py) |
+| `RoquetOcean` | Campaign ocean with Conservative Temperature and Absolute Salinity | [Roquet example](examples/ocean_stratified.py) |
+| `vfs.ocean.stratified.StratifiedOcean` | Active temperature/salinity, JMD95 density, bounded transport, optional energy-closing ALE | [Standalone JMD95 API](docs/OCEAN_INTEGRATION.md) |
 
 The atmosphere uses a hybrid pressure Charney–Phillips column. The ocean uses
 layer thicknesses and layer-centered thermodynamic contents. Both store horizontal
@@ -60,7 +61,7 @@ budgets = model.diagnostics(state)
 ```
 
 The [ocean example](examples/ocean_stratified.py) constructs a three-layer state,
-advances it, explicitly remaps its vertical grid, and reports energy and salt
+advances it with Roquet thermodynamics, and reports heat, total energy and salt
 budgets. Examples demonstrate API use; they are not balanced initial conditions
 or timestep recommendations for other resolutions.
 
