@@ -223,7 +223,8 @@ def append_diagnostics(path, row, adapter, fingerprint):
     from netCDF4 import Dataset
 
     def units(name):
-        for suffix, unit in (("_J_m2", "J m-2"), ("_kg_m2_global", "kg m-2"),
+        for suffix, unit in (("_J_m2_K", "J m-2 K-1"), ("_J_kg_K", "J kg-1 K-1"),
+                             ("_dt_s", "s"), ("_J_m2", "J m-2"), ("_kg_m2_global", "kg m-2"),
                              ("_kg_m2", "kg m-2"), ("_J_kg", "J kg-1"), ("_m_s", "m s-1"),
                              ("_kg", "kg"), ("_K", "K"), ("_m", "m")):
             if name.endswith(suffix):
