@@ -71,20 +71,29 @@ def recover_inputs(args, saved):
         args.smoke_no_radiation = True
 
 
-def check_grid(path, current, clock):
+def check_grid(path, current, clock, *, component=None):
     """Compare the discretization carried by the state, independently of source or input path."""
     with xr.open_dataset(path, decode_times=False, mask_and_scale=False) as saved:
-        if saved.attrs.get("vfs_format") != "coupled_restart_v1":
-            raise ValueError("expected a coupled NetCDF restart")
-        for key in ("units", "calendar"):
-            if saved.time.attrs.get(key) != clock[key]:
-                raise ValueError(f"restart clock mismatch: {key}")
+        formats = {"coupled_restart_v1"}
+        if component:
+            formats.add(f"{component}_ic_v1")
+        if component == "atmos" and saved.attrs.get("component", "atmos") == "atmos":
+            formats.add("coupled_snapshot_v1")
+        if saved.attrs.get("vfs_format") not in formats:
+            raise ValueError(f"unsupported {component or 'coupled'} input format in {path}")
+        if component is None:
+            for key in ("units", "calendar"):
+                if saved.time.attrs.get(key) != clock[key]:
+                    raise ValueError(f"restart clock mismatch: {key}")
         if saved.attrs.get("sphere_radius_m") != current.attrs["sphere_radius_m"]:
             raise ValueError("restart mesh mismatch: sphere_radius_m")
-        names = ("cell_xyz", "edge_xyz", "cell_area", "cells_on_edge", "vertices_on_edge",
-                 "air_hybrid_a", "air_hybrid_b", "ocean_reference_thickness",
-                 "ocean_nominal_thickness", "ocean_depth_m", "land_mask", "surface_height_m",
-                 "land_cell_index", "soil_layer_thickness", "category")
+        names = ["cell_xyz", "edge_xyz", "cell_area", "cells_on_edge", "vertices_on_edge"]
+        if component in (None, "atmos"):
+            names.extend(("air_hybrid_a", "air_hybrid_b"))
+        if component in (None, "ocean"):
+            names.extend(("ocean_reference_thickness", "ocean_nominal_thickness", "ocean_depth_m", "land_mask", "category"))
+        if component in (None, "land"):
+            names.extend(("surface_height_m", "land_cell_index", "soil_layer_thickness", "land_mask"))
         for name in names:
             if name not in saved and name not in current:
                 continue
@@ -95,6 +104,10 @@ def check_grid(path, current, clock):
                 raise ValueError(f"restart grid shape mismatch: {name}")
             if left.dtype.kind == right.dtype.kind == "f":
                 tol = 16 * max(np.finfo(left.dtype).eps, np.finfo(right.dtype).eps)
+                # Rebuilding Voronoi metrics from identical generators on different
+                # platforms accumulates roundoff. Ordering and orientation remain exact.
+                if component and name in ("cell_area", "edge_xyz"):
+                    tol = max(tol, 2e-12)
                 equal = np.allclose(left, right, atol=tol, rtol=tol)
             else:
                 equal = np.array_equal(left, right)
@@ -120,12 +133,14 @@ def archive_previous_output(directory, seconds, fields):
     if trace.exists():
         trace.rename(archive / trace.name)
     for folder, prefix in (("snapshots", "state_"), ("averages", "surface_")):
-        for path in (directory / folder).glob(f"{prefix}*.nc"):
-            stamp = path.stem.removeprefix(prefix)
-            if stamp.isdigit() and int(stamp) > seconds:
-                dest = archive / folder
-                dest.mkdir(exist_ok=True)
-                path.rename(dest / path.name)
+        for component in ("", "atmos", "ocean", "land"):
+            relative = Path(component) / folder
+            for path in (directory / relative).glob(f"{prefix}*.nc"):
+                stamp = path.stem.removeprefix(prefix)
+                if stamp.isdigit() and int(stamp) > seconds:
+                    dest = archive / relative
+                    dest.mkdir(parents=True, exist_ok=True)
+                    path.rename(dest / path.name)
 
     csv_path = directory / "diagnostics.csv"
     csv_last = None

@@ -240,18 +240,51 @@ calls. Real-data validation of this correction remains pending.
 tail -f aquaplanet-16384-365d/run.log
 ```
 
+## Initializing each component
+
+For a new day-zero experiment, choose each donor independently. Unspecified
+components use the normal campaign initialization. For example, in a shell with
+the input paths already set, combine the SODA4 ocean and ice with weather from
+day 21 of an older run:
+
+```bash
+python -u -m workflows.coupled.campaign \
+  --config "$CFG" --mesh "$MESH" --geography "$GEO" \
+  --source "$DATA/PyAM21" --radiation-data "$DATA/sea_esf" \
+  --ocean-ice-ic "$IC" --atmos-ic "$OLD_RUN/snapshots/state_01814400.nc" \
+  --output "$OLD_RUN-warm-atmos" --verbose
+```
+
+For a new-layout donor the snapshot path is `atmos/snapshots/state_01814400.nc`.
+The atmosphere loader imports winds, surface pressure, water species, thermal
+state and cloud fraction. A snapshot reconstructs prognostic contents from
+its physical fields. A checkpoint or component IC supplies the prognostic
+contents directly. Physics memory, radiation caches, clock, budget baselines
+and averaging windows initialize for the new run. The common ordered mesh and
+air hybrid levels must match. Surface pressure is used as supplied even where
+terrain has changed. The ocean and ice donor must match the ocean bathymetry,
+wet layers and coastline. Its sea ice includes snow and cold content.
+Use `--land-ic` to also import land from a compatible checkpoint or land IC.
+
+All three options accept a coupled NetCDF checkpoint or their own
+`initial.nc`. Only `--atmos-ic` also accepts instantaneous snapshots.
+Use `--restart` or `--resume` for exact continuation with the old clock,
+physics memory, and unfinished averages.
+
 ## Outputs and restarting
 
 | Output | Schedule | Contents |
 | --- | --- | --- |
-| `snapshots/state_*.nc` | Initial state, every 6 h through day 14 inclusive, daily on days 15–365 | 408 instantaneous native-mesh snapshots for a complete year; atmosphere T/p/water/wind/cloud, ocean CT/SA/layers/wind/TKE/mesoscale energy, ice area/volume/T/wind/cold content and snow |
-| `averages/surface_*.nc` | Every `average_hours` (default 6) | Duration-weighted precipitation, evaporation and sea surface temperature on the native horizontal grid, with time bounds |
+| `{atmos,ocean,land}/initial.nc` | Once when creating the run | Reusable component initial conditions, land when present |
+| `{atmos,ocean,land}/snapshots/state_*.nc` | Initial state, every 6 h through day 14 inclusive, daily on days 15–365 | 408 instantaneous native-mesh snapshots for a complete year; atmosphere T/p/water/wind/cloud, ocean CT/SA/layers/wind/TKE/mesoscale energy, ice area/volume/T/wind/cold content and snow |
+| `{atmos,ocean}/averages/surface_*.nc` | Every `average_hours` (default 6) | Precipitation and evaporation (atmos), SST and east/north surface currents (ocean) on the native horizontal grid, with time bounds |
 | `diagnostics.nc`, `diagnostics.csv` | Initial state, every 6 h, segment endpoint | Combined full energy minus TOA, separately retained upstream AM2 imbalance, numerical residual, water/salt, component extrema and peak local exchange residuals |
 | `restarts/restart_*.nc` | Initial state, every 5 days, segment endpoint | Atmosphere/cloud/physics/radiation caches and clock, all ocean/ice/snow tensors, cold content, accumulated budget ledgers |
 | `run.log` | Startup, progress, output events and termination | Timestamped progress and failure tracebacks; always enabled |
 | `status.json` | Diagnostic output and termination | Completion/failure status, last committed time and metrics |
 | `last_good_restart.nc` | Caught error or interruption | Last complete coupled interval, never a partially applied exchange |
 
+New run directories use component output. In-place restarts of older runs keep their original output paths.
 Day 14 is written once. Absent ice categories have diagnostic T=273.15 K; mask
 these with `ice_area`. Snapshots and complete restarts are published by atomic replacement.
 Restarts store named arrays, scalars, and a description of the component state.
@@ -268,7 +301,7 @@ coupling interval, recorded in `surface_flux_time_bounds`. Fresh initialization
 and older checkpoints without a saved flux give missing rates at that instant.
 Multiply either water rate by 86,400 for mm/day of liquid-water equivalent.
 
-`averages/surface_*.nc` contains separate window means of these three fields.
+`{atmos,ocean}/averages/surface_*.nc` contains separate window means of these three fields.
 Use `--average-hours 3` or `average_hours: 3` in YAML to change the interval,
 and use zero for snapshot-only output. Fluxes integrate the accepted exchange
 amounts. SST uses trapezoidal integration between step endpoints. A window

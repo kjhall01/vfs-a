@@ -444,7 +444,7 @@ def test_cli_resume_and_last_good_on_failure(source, config, tmp_path, capsys):
         == 0
     )
     assert json.loads((second / "status.json").read_text())["latest"]["seconds"] == 240
-    assert len(list((first / "snapshots").glob("*.nc"))) == 1
+    assert len(list((first / "atmos/snapshots").glob("*.nc"))) == 1
     real = c.advance
     count = 0
 

@@ -145,7 +145,7 @@ def attach_mesh_attributes(ds):
                 field.attrs.update(mesh="mesh", location="edge")
 
 
-def checkpoint(path, payload, *, grid=None, time_attrs=None):
+def checkpoint(path, payload, *, grid=None, time_attrs=None, component=None, seconds=None):
     """Write a complete restart. Explicit .pt paths retain the legacy format."""
     path = Path(path)
     if path.suffix == ".pt":
@@ -156,9 +156,11 @@ def checkpoint(path, payload, *, grid=None, time_attrs=None):
     if path.suffix != ".nc":
         raise ValueError("expected a .nc or .pt restart")
     ds = xr.Dataset() if grid is None else grid.copy(deep=False)
-    ds = ds.assign_coords(water_species=["vapor", "liquid", "ice"],
-                          time=xr.Variable((), payload["air"]["time_seconds"], attrs=time_attrs))
-    ds.attrs.update(vfs_format="coupled_restart_v1", fingerprint=payload["fingerprint"])
+    if component in (None, "atmos"):
+        ds = ds.assign_coords(water_species=["vapor", "liquid", "ice"])
+    stamp = payload["air"]["time_seconds"] if component is None else seconds
+    ds = ds.assign_coords(time=xr.Variable((), stamp, attrs=time_attrs))
+    ds.attrs.update(vfs_format=f"{component}_ic_v1" if component else "coupled_restart_v1", fingerprint=payload["fingerprint"])
 
     def encode(obj, keys):
         if isinstance(obj, dict):
@@ -185,7 +187,7 @@ def checkpoint(path, payload, *, grid=None, time_attrs=None):
     write_netcdf(path, ds)
 
 
-def read_checkpoint(path):
+def read_checkpoint(path, *, component=None):
     """Recreate the original CPU tensor/primitive tree, including optional caches."""
     path = Path(path)
     if path.suffix == ".pt":
@@ -193,7 +195,8 @@ def read_checkpoint(path):
     if path.suffix != ".nc":
         raise ValueError("expected a .nc or .pt restart")
     with xr.open_dataset(path, engine="netcdf4", decode_times=False, mask_and_scale=False) as ds:
-        if ds.attrs.get("vfs_format") != "coupled_restart_v1":
+        full = ds.attrs.get("vfs_format") == "coupled_restart_v1"
+        if not full and (component is None or ds.attrs.get("vfs_format") != f"{component}_ic_v1"):
             raise ValueError("expected a VFS coupled restart")
 
         def decode(node):
@@ -213,7 +216,7 @@ def read_checkpoint(path):
             return {"int": int, "float": float, "bool": bool}[kind](var.item())
 
         payload = decode(json.loads(ds.attrs["state_structure"]))
-        if payload["fingerprint"] != ds.attrs["fingerprint"] or payload["air"]["time_seconds"] != ds.time.item():
+        if payload["fingerprint"] != ds.attrs["fingerprint"] or (full and payload["air"]["time_seconds"] != ds.time.item()):
             raise ValueError("inconsistent restart identity or clock")
         return payload
 

@@ -29,6 +29,7 @@ from workflows.coupled.continuation import (
     archive_previous_output, check_grid, check_state_layout, latest_checkpoint,
     lock_run, read_run_settings, recover_inputs,
 )
+from workflows.coupled.component_io import apply_initial_conditions, write_initial_conditions, write_component_fields
 from workflows.coupled.surface_output import (SurfaceAverages, sea_surface_temperature,
                                               snapshot_fields, surface_currents, write_surface_mean)
 from workflows.coupled.driver import exchange_step
@@ -1115,7 +1116,7 @@ def save_restart(path, adapter, air, receiver, sea, identity, ledger, *, average
                grid=grid_coordinates(adapter, air, receiver, sea), time_attrs=clock_attrs(adapter))
 
 
-def snapshot(path, adapter, air, receiver, sea, *, last_flux=None):
+def snapshot(path, adapter, air, receiver, sea, *, last_flux=None, split=False):
     """Native mesh NetCDF; instantaneous snapshots, never time averages."""
     import xarray as xr
 
@@ -1219,7 +1220,10 @@ def snapshot(path, adapter, air, receiver, sea, *, last_flux=None):
     depth.attrs.update(long_name="ocean layer midpoint below instantaneous free surface", units="m", positive="down")
     ds = ds.set_coords("air_pressure").assign_coords(ocean_layer_depth=depth)
     attach_mesh_attributes(ds)
-    write_netcdf(path, ds)
+    if split:
+        write_component_fields(path, ds)
+    else:
+        write_netcdf(path, ds)
 
 
 def run_logger(output, verbose):
@@ -1264,6 +1268,9 @@ def main(argv=None):
     )
     parser.add_argument("--output", type=Path, help="run directory; --restart defaults to the working directory")
     resume = parser.add_mutually_exclusive_group()
+    parser.add_argument("--atmos-ic", type=Path, help="warm-start the atmosphere from a native snapshot or IC/checkpoint")
+    parser.add_argument("--ocean-ice-ic", type=Path, help="initialize ocean and sea ice from a native IC/checkpoint")
+    parser.add_argument("--land-ic", type=Path, help="initialize land from a native IC/checkpoint")
     resume.add_argument("--resume", type=Path, help="resume this checkpoint into a new output directory")
     resume.add_argument("--restart", action="store_true", help="continue the latest checkpoint in the existing run directory")
     parser.add_argument("--atmosphere-vertical-momentum", choices=("centered", "upwind"),
@@ -1319,6 +1326,10 @@ def main(argv=None):
         help="Also print initialization/progress to the terminal; run.log is always written",
     )
     args = parser.parse_args(argv)
+    donors = {name: path for name, path in (("atmos", args.atmos_ic), ("ocean", args.ocean_ice_ic),
+                                            ("land", args.land_ic)) if path is not None}
+    if donors and (args.resume or args.restart):
+        parser.error("component ICs start a fresh campaign; choose either component ICs or --resume/--restart")
     if args.output is None and not args.restart:
         parser.error("--output is required for a new run or --resume")
     output = args.output or Path.cwd()
@@ -1502,6 +1513,15 @@ def main(argv=None):
             radiation_residual=0.0,
             steps=0,
         )
+        if donors:
+            fresh = pack(adapter, air, receiver, sea, identity, ledger)
+            mixed = apply_initial_conditions(donors, fresh, grid_coordinates(adapter, air, receiver, sea),
+                                             clock_attrs(adapter), adapter, air)
+            air, sea, ledger = unpack(mixed, adapter, receiver, sea, identity)
+            air, _ = adapter.fund_restart_vapor(air)
+            ledger["initial"] = inventories(adapter, air, receiver, sea)
+            logger.info("Day-zero initial conditions: %s", donors)
+            del mixed, fresh
         if args.resume:
             payload = read_checkpoint(args.resume)
             dev_restart = args.resume.suffix == ".nc"
@@ -1542,8 +1562,10 @@ def main(argv=None):
             saved_output = copy_tree(saved_output, device=adapter.model.mesh.cell_area.device)
         averages = SurfaceAverages(period, air.time_seconds, saved_output)
 
+        split = previous.get("component_output", False) if args.restart else True
+
         def emit_mean(start, stop, amounts):
-            write_surface_mean(output / "averages", grid, clock, start, stop, amounts)
+            write_surface_mean(output / "averages", grid, clock, start, stop, amounts, split=split)
 
         row = diagnostics(adapter, air, receiver, sea, ledger, config)
         fields, csv_last, nc_last = list(row), None, None
@@ -1551,7 +1573,8 @@ def main(argv=None):
             fields, csv_last, nc_last = archive_previous_output(output, air.time_seconds, fields)
         atomic_json(output / "configuration.json", {
             **asdict(config),
-            "_run": {"inputs": run_inputs, "radiation_enabled": not args.smoke_no_radiation},
+            "_run": {"component_output": split, "initial_conditions": previous.get("initial_conditions",
+                     {k: str(v.resolve()) for k, v in donors.items()}), "inputs": run_inputs, "radiation_enabled": not args.smoke_no_radiation},
         })
         if args.restart:
             (output / "manifest.json").unlink(missing_ok=True)  # Archived before replacing the settings.
@@ -1631,16 +1654,21 @@ def main(argv=None):
             return 0
         scheduled = set(snapshot_times(config.days))
         snapshot_dir = output / "snapshots"
-        snapshot_dir.mkdir(exist_ok=args.restart)
+        if split and not args.restart:
+            write_initial_conditions(output, pack(adapter, air, receiver, sea, identity, {}), grid, clock)
+        if not split:
+            snapshot_dir.mkdir(exist_ok=args.restart)
         restarts = output / "restarts"
         restarts.mkdir(exist_ok=args.restart)
-        if air.time_seconds in scheduled and not (snapshot_dir / f"state_{air.time_seconds:08d}.nc").exists():
+        streams = (["atmos", "ocean"] + (["land"] if sea.land is not None else [])) if split else [""]
+        initial_name = f"state_{air.time_seconds:08d}.nc"
+        if air.time_seconds in scheduled and not all((output / c / "snapshots" / initial_name).exists() for c in streams):
             snapshot(
                 snapshot_dir / f"state_{air.time_seconds:08d}.nc",
                 adapter,
                 air,
                 receiver,
-                sea, last_flux=averages.last,
+                sea, last_flux=averages.last, split=split,
             )
             logger.info("Wrote initial snapshot at day %.6f", air.time_seconds / DAY)
         initial_restart = restarts / f"restart_{air.time_seconds:08d}.nc"
@@ -1741,7 +1769,7 @@ def main(argv=None):
                         adapter,
                         air,
                         receiver,
-                        sea, last_flux=averages.last,
+                        sea, last_flux=averages.last, split=split,
                     )
                     logger.info("Wrote snapshot at day %.6f", seconds / DAY)
                 if seconds % (config.diagnostic_hours * 3600) == 0 or seconds == end:

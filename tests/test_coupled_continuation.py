@@ -83,12 +83,13 @@ def test_restart_in_place_replays_partial_average_without_duplicate_outputs(conf
     assert c.main(flags + ["--output", str(run)] + until(120)) == 0
     start = run / "restarts/restart_00000120.nc"
     assert c.read_checkpoint(start)["surface_output"]["start"] == 0
-    with xr.open_dataset(run / "snapshots/state_00000000.nc", decode_times=False) as initial:
+    with xr.open_dataset(run / "atmos/snapshots/state_00000000.nc", decode_times=False) as initial:
         assert initial.precipitation.isnull().all() and initial.evaporation.isnull().all()
+    with xr.open_dataset(run / "ocean/snapshots/state_00000000.nc", decode_times=False) as initial:
         assert initial.sst.where(initial.land_mask == 1).isnull().all()
         assert np.isfinite(initial.sst.values[0, initial.land_mask.values == 0]).all()
     # Simulate files written beyond the most recent durable checkpoint.
-    (run / "snapshots/state_00000300.nc").write_bytes(b"superseded")
+    (run / "atmos/snapshots/state_00000300.nc").write_bytes(b"superseded")
     with (run / "diagnostics.csv").open("a") as f:
         fieldnames = (run / "diagnostics.csv").read_text().splitlines()[0].split(",")
         csv.DictWriter(f, fieldnames).writerow({"seconds": 300})
@@ -99,17 +100,23 @@ def test_restart_in_place_replays_partial_average_without_duplicate_outputs(conf
     with patch.object(c, "fingerprint", return_value="different-development-checkout"):
         assert c.main(["--restart"] + until(360)) == 0
     for seconds in (180, 360):
-        file = f"averages/surface_{seconds:08d}.nc"
+        file = f"atmos/averages/surface_{seconds:08d}.nc"
         with xr.open_dataset(full/file, decode_times=False) as a, xr.open_dataset(run/file, decode_times=False) as b:
             xr.testing.assert_identical(a, b)
             assert b.time_bounds.values.tolist() == [[seconds - 180, seconds]]
             assert b.precipitation.units == b.evaporation.units == "kg m-2 s-1"
+        file = f"ocean/averages/surface_{seconds:08d}.nc"
+        with xr.open_dataset(full/file, decode_times=False) as a, xr.open_dataset(run/file, decode_times=False) as b:
+            xr.testing.assert_identical(a, b)
+            assert {"sst", "uos", "vos"} <= set(b.data_vars)
+            assert "precipitation" not in b
     first = c.read_checkpoint(full / "restarts/restart_00000360.nc")
-    with xr.open_dataset(run/"snapshots/state_00000360.nc", decode_times=False) as ds:
+    with xr.open_dataset(run/"atmos/snapshots/state_00000360.nc", decode_times=False) as ds:
         assert ds.surface_flux_time_bounds.values.tolist() == [[300, 360]]
         last = first["surface_output"]["last"]
         for field in ("precipitation", "evaporation"):
             np.testing.assert_array_equal(ds[field].values[0], last[field].numpy()/last["dt"])
+    with xr.open_dataset(run/"ocean/snapshots/state_00000360.nc", decode_times=False) as ds:
         np.testing.assert_equal(ds.sst.values[:, ds.land_mask.values == 0],
                                 ds.ocean_temperature.isel(ocean_level=0).values[:, ds.land_mask.values == 0])
     continued = c.read_checkpoint(run / "restarts/restart_00000360.nc")
@@ -119,7 +126,7 @@ def test_restart_in_place_replays_partial_average_without_duplicate_outputs(conf
         assert [int(row["seconds"]) for row in csv.DictReader(f)] == [0, 120, 360]
     with xr.open_dataset(run / "diagnostics.nc", decode_times=False) as ds:
         assert ds.time.values.tolist() == [0, 120, 360]
-    assert list((run / "history").glob("*/snapshots/state_00000300.nc"))
+    assert list((run / "history").glob("*/atmos/snapshots/state_00000300.nc"))
     assert c.main(["--restart"] + until(360)) == 0
 
 
@@ -167,3 +174,46 @@ def test_fork_accepts_separate_grid_files_and_rejects_same_size_reordering(sourc
     rejected = tmp_path / "rejected"
     assert c.main(args + ["--output", str(rejected)]) == 1
     assert "cell_xyz" in json.loads((rejected / "status.json").read_text())["error"]
+
+
+def test_mix_component_ics_from_different_dates(config, source, tmp_path, monkeypatch):
+    """Exercise a pre-split diagnostic snapshot with a SODA-style complete checkpoint."""
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(yaml.safe_dump(asdict(config)))
+    flags = ["--config", str(cfg), "--source", str(source), "--smoke-no-radiation", "--island",
+             "--stop-after-days", str(120 / c.DAY)]
+    monkeypatch.setattr(c, "snapshot_times", lambda days: [0, 120])
+    old = tmp_path / "old"
+    assert c.main(flags + ["--output", str(old)]) == 0
+    donor = tmp_path / "legacy_atmos.nc"
+    with xr.open_dataset(old / "atmos/snapshots/state_00000120.nc", decode_cf=False) as ds:
+        ds = ds.load()
+        ds.attrs.pop("component")
+        ds["surface_height_m"].values[:] += 10  # air can cross a geography edit
+        ds.to_netcdf(donor)
+    mixed = tmp_path / "mixed"
+    ic = old / "restarts/restart_00000000.nc"
+    assert c.main(flags + ["--atmos-ic", str(donor), "--ocean-ice-ic", str(ic), "--output", str(mixed)]) == 0
+    start = c.read_checkpoint(mixed / "restarts/restart_00000000.nc")
+    ocean = c.read_checkpoint(ic)
+    weather = c.read_checkpoint(old / "restarts/restart_00000120.nc")
+    assert start["air"]["time_seconds"] == start["ledger"]["steps"] == 0
+    assert start["surface_output"]["sums"] == {}
+    for key in ("ocean", "ice", "cold_content", "snow_mass", "tke_h", "eddy_h", "land"):
+        same_tree(start[key], ocean[key])
+    for key, value in start["air"]["atmosphere"].items():
+        torch.testing.assert_close(value, weather["air"]["atmosphere"][key], rtol=1e-12, atol=1e-12)
+    assert not torch.equal(start["air"]["atmosphere"]["u_e"], ocean["air"]["atmosphere"]["u_e"])
+    with xr.open_dataset(mixed / "diagnostics.nc", decode_times=False) as diag:
+        assert diag.numerical_energy_residual_J_m2.isel(time=0).item() == 0
+    clone = tmp_path / "clone"
+    assert c.main(flags + ["--output", str(clone), "--atmos-ic", str(mixed / "atmos/initial.nc"),
+                           "--ocean-ice-ic", str(mixed / "ocean/initial.nc"),
+                           "--land-ic", str(mixed / "land/initial.nc")]) == 0
+    same_tree(start, c.read_checkpoint(clone / "restarts/restart_00000000.nc"))
+    from netCDF4 import Dataset
+    with Dataset(donor, "a") as nc:
+        nc["cells_on_edge"][0] = nc["cells_on_edge"][0][::-1]
+    wrong = tmp_path / "wrong"
+    assert c.main(flags + ["--output", str(wrong), "--atmos-ic", str(donor)]) != 0
+    assert "cells_on_edge" in json.loads((wrong / "status.json").read_text())["error"]

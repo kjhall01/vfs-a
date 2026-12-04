@@ -5,6 +5,7 @@ import xarray as xr
 
 from vfs.geometry.remap import _local_east_north_from_xyz
 
+from .component_io import write_component_fields
 from .grid_io import write_netcdf
 from .state_io import array, attach_mesh_attributes
 
@@ -103,7 +104,7 @@ class SurfaceAverages:
         self.sums = {}
 
 
-def write_surface_mean(directory, grid, clock, start, end, sums):
+def write_surface_mean(directory, grid, clock, start, end, sums, *, split=False):
     # Surface files need native horizontal topology but no subsurface columns.
     horizontal = {"cell", "edge", "vertex", "xyz", "pair", "max_vertices"}
     coords = {name: field for name, field in grid.coords.items() if set(field.dims) <= horizontal}
@@ -118,5 +119,9 @@ def write_surface_mean(directory, grid, clock, start, end, sums):
             mean = np.where(ds.land_mask.values, np.nan, mean)
         ds[name] = (("time", "cell"), mean[None], {**attrs, "cell_methods": "time: mean"})
     attach_mesh_attributes(ds)
-    directory.mkdir(exist_ok=True)
-    write_netcdf(directory / f"surface_{end:08d}.nc", ds)
+    path = directory / f"surface_{end:08d}.nc"
+    if split:
+        write_component_fields(path, ds)
+    else:
+        directory.mkdir(exist_ok=True)
+        write_netcdf(path, ds)
