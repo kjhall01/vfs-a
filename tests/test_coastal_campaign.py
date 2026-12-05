@@ -95,20 +95,23 @@ def test_coastal_runoff_ice_and_restart(config, source, tmp_path):
     b, t, u = c.advance(adapter, ra, receiver, rs, 60, config)
     same_tree(c.pack(adapter, a, receiver, s, identity, {}), c.pack(adapter, b, receiver, t, identity, {}))
     assert r == u
-    c.snapshot(tmp_path / "coast.nc", adapter, a, receiver, s)
+    c.snapshot(tmp_path, adapter, a, receiver, s)
     import xarray as xr
-    with xr.open_dataset(tmp_path / "coast.nc", decode_times=False) as ds:
-        assert ds.land_mask.dims == ("cell",) and "land_mask" in ds.coords
+    path = c.snapshot_path(a.time_seconds)
+    with xr.open_dataset(tmp_path / "atmos" / path, decode_times=False) as ds:
+        assert ds.air_pressure.dims == ("time", "cell", "air_interface")
+    with xr.open_dataset(tmp_path / "land" / path, decode_times=False) as ds:
         assert ds.land_cell_index.dims == ("land_cell",)
         assert ds.soil_layer.attrs["positive"] == "down"
-        assert ds.air_pressure.dims == ("time", "cell", "air_interface")
+        np.testing.assert_array_equal(ds.land_soil_water[0], s.land.soil_water)
+    with xr.open_dataset(tmp_path / "ocean" / path, decode_times=False) as ds:
+        assert ds.land_mask.dims == ("cell",) and "land_mask" in ds.coords
         assert ds.mesh.attrs["cf_role"] == "mesh_topology"
         assert ds.ocean_normal_wind.attrs["location"] == "edge"
         assert ds.ocean_temperature.attrs["location"] == "face"
         np.testing.assert_array_equal(ds.vertices_on_cell.count("max_vertices"), mesh.nEdgesOnCell)
         np.testing.assert_array_equal(ds.cells_on_edge, mesh.cellsOnEdge)
         np.testing.assert_array_equal(ds.land_mask, mask)
-        np.testing.assert_array_equal(ds.land_soil_water[0], s.land.soil_water)
 
 
 @torch.no_grad()

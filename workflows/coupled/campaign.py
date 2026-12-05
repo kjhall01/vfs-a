@@ -20,17 +20,19 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from workflows.pyam21.setup import example
 from workflows.pyam21.dynamics import advance_dynamics, pressure_velocity
-from workflows.coupled.grid_io import read_mesh, read_geography, write_netcdf
+from workflows.coupled.grid_io import read_mesh, read_geography
 from workflows.coupled.state_io import (
-    FIELDS, append_diagnostics, attach_mesh_attributes, checkpoint, clock_attrs,
+    append_diagnostics, checkpoint, clock_attrs,
     grid_coordinates, read_checkpoint,
 )
 from workflows.coupled.continuation import (
     archive_previous_output, check_grid, check_state_layout, latest_checkpoint,
     lock_run, read_run_settings, recover_inputs,
 )
+from workflows.coupled.component_io import apply_initial_conditions, write_initial_conditions
+from workflows.coupled.snapshots import snapshot, snapshot_path
 from workflows.coupled.surface_output import (SurfaceAverages, sea_surface_temperature,
-                                              snapshot_fields, surface_currents, write_surface_mean)
+                                              surface_currents, write_surface_mean)
 from workflows.coupled.driver import exchange_step
 from workflows.coupled.schedule import ocean_events, event_due
 from workflows.coupled.ice_temperature import (
@@ -125,6 +127,7 @@ class CampaignConfig:
     gm_efficiency: float = 0.1
     gm_kinetic_fraction: float = 0.5
     redi_diffusivity_m2_s: float = 100.0
+    ocean_ct_limiter: str = "donor_entropy"
     shelf_redi: bool = False
     partial_cell_layers: bool = False
     matched_shelf_momentum: bool = False
@@ -199,6 +202,10 @@ class CampaignConfig:
         if (type(self.average_hours) not in (int, float) or not math.isfinite(self.average_hours)
                 or self.average_hours < 0 or not float(self.average_hours * 3600).is_integer()):
             raise ValueError("average_hours must express a nonnegative whole number of seconds")
+        if self.ocean_ct_limiter not in ("ordinary_fct", "donor_entropy"):
+            raise ValueError("unknown ocean_ct_limiter")
+        if self.ocean_ct_limiter == "ordinary_fct" and not self.shelf_redi:
+            raise ValueError("ordinary_fct requires the split-face shelf ocean")
         if self.matched_shelf_momentum and not (self.shelf_redi and self.partial_cell_layers):
             raise ValueError("matched_shelf_momentum requires partial_cell_layers and shelf_redi")
         if type(self.coupled_workers) is not int or self.coupled_workers not in (2, 4, 8):
@@ -640,7 +647,7 @@ def build(
     )
     if config.shelf_redi:
         from vfs.ocean.temperature.shelf_transport import ShelfTemperatureOcean
-        model.dynamics = ShelfTemperatureOcean(model.ocean)
+        model.dynamics = ShelfTemperatureOcean(model.ocean, ct_limiter=config.ocean_ct_limiter)
         if config.matched_shelf_momentum:
             install_opening_momentum(model)
     dz = rest_thickness(config).to(mesh.cell_area)
@@ -927,7 +934,7 @@ def inventories(adapter, air, receiver, sea):
     )
 
 
-def diagnostics(adapter, air, receiver, sea, ledger):
+def diagnostics(adapter, air, receiver, sea, ledger, config=None):
     current = inventories(adapter, air, receiver, sea)
     s = sea.coupled.ocean.ocean
     ice = sea.coupled.ice
@@ -941,10 +948,15 @@ def diagnostics(adapter, air, receiver, sea, ledger):
         land_diag = dict(land_water_kg_m2_global=float((A[l.land] * sea.land.water()).sum() / A.sum()),
                          runoff_kg_m2=ledger.get("runoff_kg_m2", 0.),
                          runoff_gravity_heat_J_m2=ledger.get("runoff_gravity_heat_J_m2", 0.))
+    entropy = {}
+    if config is not None and config.ocean_ct_limiter == "ordinary_fct":
+        stage_dt = config.ocean_dt * (0.5 if config.ocean_dynamics_integrator == "ssprk43" else 1.0)
+        entropy = receiver.H.model.dynamics.entropy_probe(s, stage_dt)
     wet_layers = wet[:, None] & (s.h > 0)
     peak_speed, peak_edge, peak_level = wet_ocean_peak(receiver.H.model, s)
     return dict(
         **land_diag,
+        **entropy,
         seconds=air.time_seconds,
         day=air.time_seconds / DAY,
         energy_minus_toa_J_m2=current["energy"]
@@ -1105,113 +1117,6 @@ def save_restart(path, adapter, air, receiver, sea, identity, ledger, *, average
                grid=grid_coordinates(adapter, air, receiver, sea), time_attrs=clock_attrs(adapter))
 
 
-def snapshot(path, adapter, air, receiver, sea, *, last_flux=None):
-    """Native mesh NetCDF; instantaneous snapshots, never time averages."""
-    import xarray as xr
-
-    f = adapter.model.physical_fields(air.atmosphere)
-    s = sea.coupled.ocean.ocean
-
-    def array(x):
-        return x.detach().cpu().numpy()
-
-    data = {
-        "air_temperature": (
-            ("cell", "air_interface"),
-            array(f["temperature"]),
-            {"units": "K"},
-        ),
-        "air_pressure": (
-            ("cell", "air_interface"),
-            array(adapter.model.column.interface_pressure(air.atmosphere.ps)),
-            {"units": "Pa"},
-        ),
-        "surface_pressure": (
-            ("cell",),
-            array(air.atmosphere.ps.reshape(-1)),
-            {"units": "Pa"},
-        ),
-        "air_normal_wind": (
-            ("edge", "air_level"),
-            array(air.atmosphere.u_e),
-            {"units": "m s-1"},
-        ),
-        "cloud_fraction": (("cell", "air_interface"), array(air.cloud_fraction), {"units": "1"}),
-        "ocean_temperature": (
-            ("cell", "ocean_level"),
-            array(s.temperature()),
-            {"units": "degC", "long_name": "Conservative Temperature"},
-        ),
-        "ocean_salinity": (
-            ("cell", "ocean_level"),
-            array(s.salinity()),
-            {"units": "g kg-1"},
-        ),
-        "ocean_thickness": (("cell", "ocean_level"), array(s.h), {"units": "m"}),
-        "ocean_normal_wind": (
-            ("edge", "ocean_level"),
-            array(s.u_e),
-            {"units": "m s-1"},
-        ),
-        "ocean_tke": (
-            ("cell", "ocean_level"),
-            array(sea.coupled.ocean.specific_tke()),
-            {"units": "m2 s-2"},
-        ),
-        "ocean_eddy_energy": (
-            ("cell", "ocean_level"),
-            array(sea.coupled.ocean.specific_eddy_energy()),
-            {"units": "J kg-1", "long_name": "mesoscale eddy energy reservoir"},
-        ),
-        "ice_area": (("cell", "category"), array(sea.coupled.ice.area), {"units": "1"}),
-        "ice_volume": (
-            ("cell", "category"),
-            array(sea.coupled.ice.volume),
-            {"units": "m"},
-        ),
-        "ice_temperature": (
-            ("cell", "category"),
-            array(receiver.snow.temperature(sea)),
-            {
-                "units": "K",
-                "comment": "273.15 on absent categories; mask using ice_area",
-            },
-        ),
-        "ice_cold_content": (
-            ("cell", "category"),
-            array(sea.cold_content),
-            {"units": "J m-2"},
-        ),
-        "ice_normal_wind": (
-            ("edge", "ice_level"),
-            array(sea.coupled.ice.velocity),
-            {"units": "m s-1"},
-        ),
-        "snow_mass": (("cell", "category"), array(sea.snow_mass), {"units": "kg m-2"}),
-    }
-    if sea.land is not None:
-        for name, field in vars(sea.land).items():
-            dims = ("land_cell", "soil_layer") if field.ndim == 2 else ("land_cell",)
-            data["land_" + name] = (dims, array(field), {"units": FIELDS["land_" + name][1]})
-    for k in ("vapor", "liquid", "ice"):
-        data["air_" + k] = (
-            ("cell", "air_interface"),
-            array(f[k]),
-            {"units": "kg kg-1"},
-        )
-    grid = grid_coordinates(adapter, air, receiver, sea)
-    ds = xr.Dataset(data).expand_dims(time=[air.time_seconds]).assign_coords(grid.coords)
-    ds.attrs.update(grid.attrs, vfs_format="coupled_snapshot_v1", description="VFS coupled instantaneous state")
-    ds.time.attrs.update(clock_attrs(adapter))
-    snapshot_fields(ds, sea, last_flux, clock_attrs(adapter), receiver.H.model.ocean.domain)
-    h = ds.ocean_thickness
-    depth = (h.cumsum("ocean_level") - h / 2).where((h > 0) & (ds.land_mask == 0))
-    depth.attrs.update(long_name="ocean layer midpoint below instantaneous free surface", units="m", positive="down")
-    ds = ds.set_coords("air_pressure").assign_coords(ocean_layer_depth=depth)
-    attach_mesh_attributes(ds)
-    write_netcdf(path, ds)
-
-
 def run_logger(output, verbose):
     """One run owns its handlers; no global logging configuration is changed."""
     logger = logging.Logger("vfs.coupled.campaign", level=logging.INFO)
@@ -1254,10 +1159,15 @@ def main(argv=None):
     )
     parser.add_argument("--output", type=Path, help="run directory; --restart defaults to the working directory")
     resume = parser.add_mutually_exclusive_group()
+    parser.add_argument("--atmos-ic", type=Path, help="warm-start the atmosphere from a native snapshot or IC/checkpoint")
+    parser.add_argument("--ocean-ice-ic", type=Path, help="initialize ocean and sea ice from a native IC/checkpoint")
+    parser.add_argument("--land-ic", type=Path, help="initialize land from a native IC/checkpoint")
     resume.add_argument("--resume", type=Path, help="resume this checkpoint into a new output directory")
     resume.add_argument("--restart", action="store_true", help="continue the latest checkpoint in the existing run directory")
     parser.add_argument("--atmosphere-vertical-momentum", choices=("centered", "upwind"),
                         help="Vertical flux of horizontal wind at all atmospheric interfaces (overrides config)")
+    parser.add_argument("--ocean-ct-limiter", choices=("ordinary_fct", "donor_entropy"),
+                        help="Shelf ocean temperature flux limiter (overrides YAML)")
     parser.add_argument("--average-hours", type=float, help="surface time-mean interval in hours (default 6, 0 disables means)")
     parser.add_argument("--device", help="cpu, cuda, cuda:N, or mps (overrides YAML)")
     parser.add_argument("--dtype", choices=("float32", "float64"), help="Floating-point precision; MPS requires float32 (overrides YAML)")
@@ -1307,6 +1217,10 @@ def main(argv=None):
         help="Also print initialization/progress to the terminal; run.log is always written",
     )
     args = parser.parse_args(argv)
+    donors = {name: path for name, path in (("atmos", args.atmos_ic), ("ocean", args.ocean_ice_ic),
+                                            ("land", args.land_ic)) if path is not None}
+    if donors and (args.resume or args.restart):
+        parser.error("component ICs start a fresh campaign; choose either component ICs or --resume/--restart")
     if args.output is None and not args.restart:
         parser.error("--output is required for a new run or --resume")
     output = args.output or Path.cwd()
@@ -1328,7 +1242,7 @@ def main(argv=None):
     if args.preflight and args.energy_trace:
         parser.error("--energy-trace does not support --preflight")
     override_keys = ("device", "dtype", "threads", "compile", "resident_coupled", "coupled_workers", "halo", "ice_stress_substeps", "resident_atmosphere", "continuity_halo", "fixed_mesh_transport", "overlap_dynamics", "average_hours",
-                     "atmosphere_vertical_momentum")
+                     "atmosphere_vertical_momentum", "ocean_ct_limiter")
     overrides = {name: getattr(args, name) for name in override_keys if getattr(args, name) is not None}
     if args.config:
         settings = read_config(args.config)
@@ -1372,13 +1286,10 @@ def main(argv=None):
             if read_run_settings(output) != previous:
                 raise ValueError("campaign metadata changed while opening the run; retry --restart")
             args.resume = latest_checkpoint(output)
-            # Older manifests lack the external geography path. The NetCDF
-            # checkpoint carries the ordered grid and the static land/bed fields.
-            if (explicit_mesh is None and (args.mesh is not None or previous.get("mesh", {}).get("kind") == "saved_generators")
-                    and (args.mesh is None or not args.mesh.is_file())):
+            # The checkpoint carries the grid if a recorded input has moved.
+            if explicit_mesh is None and args.mesh is not None and not args.mesh.is_file():
                 args.mesh = args.resume
-            if (explicit_geography is None and not args.island and (args.geography is not None or previous.get("geography_sha256"))
-                    and (args.geography is None or not args.geography.is_file())):
+            if explicit_geography is None and args.geography is not None and not args.geography.is_file():
                 args.geography = args.resume
         elif any(path.name != ".campaign.lock" for path in output.iterdir()):
             parser.error("output directory must be new/empty; use --restart to continue in place")
@@ -1490,6 +1401,15 @@ def main(argv=None):
             radiation_residual=0.0,
             steps=0,
         )
+        if donors:
+            fresh = pack(adapter, air, receiver, sea, identity, ledger)
+            mixed = apply_initial_conditions(donors, fresh, grid_coordinates(adapter, air, receiver, sea),
+                                             clock_attrs(adapter), adapter, air)
+            air, sea, ledger = unpack(mixed, adapter, receiver, sea, identity)
+            air, _ = adapter.fund_restart_vapor(air)
+            ledger["initial"] = inventories(adapter, air, receiver, sea)
+            logger.info("Day-zero initial conditions: %s", donors)
+            del mixed, fresh
         if args.resume:
             payload = read_checkpoint(args.resume)
             dev_restart = args.resume.suffix == ".nc"
@@ -1531,21 +1451,22 @@ def main(argv=None):
         averages = SurfaceAverages(period, air.time_seconds, saved_output)
 
         def emit_mean(start, stop, amounts):
-            write_surface_mean(output / "averages", grid, clock, start, stop, amounts)
+            write_surface_mean(output, grid, clock, start, stop, amounts)
 
-        row = diagnostics(adapter, air, receiver, sea, ledger)
+        row = diagnostics(adapter, air, receiver, sea, ledger, config)
         fields, csv_last, nc_last = list(row), None, None
         if args.restart:
             fields, csv_last, nc_last = archive_previous_output(output, air.time_seconds, fields)
         atomic_json(output / "configuration.json", {
             **asdict(config),
-            "_run": {"inputs": run_inputs, "radiation_enabled": not args.smoke_no_radiation},
+            "_run": {
+                "inputs": run_inputs,
+                "initial_conditions": previous.get("initial_conditions", {k: str(v.resolve()) for k, v in donors.items()}),
+                "radiation_enabled": not args.smoke_no_radiation,
+            },
         })
-        if args.restart:
-            (output / "manifest.json").unlink(missing_ok=True)  # Archived before replacing the settings.
         accepted = True
-        legacy_window = averages.sums and "uos" not in averages.sums
-        if legacy_window or (saved_output and saved_output["period"] != period) or air.time_seconds == config.days * DAY:
+        if (saved_output and saved_output["period"] != period) or air.time_seconds == config.days * DAY:
             averages.flush(air.time_seconds, emit_mean)
         if args.energy_trace:
             energy_trace = EnergyTrace(output / "energy_stages.jsonl",
@@ -1618,18 +1539,14 @@ def main(argv=None):
             print((output / "status.json").read_text(), flush=True)
             return 0
         scheduled = set(snapshot_times(config.days))
-        snapshot_dir = output / "snapshots"
-        snapshot_dir.mkdir(exist_ok=args.restart)
+        if not args.restart:
+            write_initial_conditions(output, pack(adapter, air, receiver, sea, identity, {}), grid, clock)
         restarts = output / "restarts"
         restarts.mkdir(exist_ok=args.restart)
-        if air.time_seconds in scheduled and not (snapshot_dir / f"state_{air.time_seconds:08d}.nc").exists():
-            snapshot(
-                snapshot_dir / f"state_{air.time_seconds:08d}.nc",
-                adapter,
-                air,
-                receiver,
-                sea, last_flux=averages.last,
-            )
+        components = ("atmos", "ocean", "land") if sea.land is not None else ("atmos", "ocean")
+        initial_path = snapshot_path(air.time_seconds)
+        if air.time_seconds in scheduled and not all((output / name / initial_path).exists() for name in components):
+            snapshot(output, adapter, air, receiver, sea, last_flux=averages.last)
             logger.info("Wrote initial snapshot at day %.6f", air.time_seconds / DAY)
         initial_restart = restarts / f"restart_{air.time_seconds:08d}.nc"
         if not initial_restart.exists():
@@ -1724,16 +1641,10 @@ def main(argv=None):
                 if seconds == config.days * DAY:
                     averages.flush(seconds, emit_mean)
                 if seconds in scheduled:
-                    snapshot(
-                        snapshot_dir / f"state_{seconds:08d}.nc",
-                        adapter,
-                        air,
-                        receiver,
-                        sea, last_flux=averages.last,
-                    )
+                    snapshot(output, adapter, air, receiver, sea, last_flux=averages.last)
                     logger.info("Wrote snapshot at day %.6f", seconds / DAY)
                 if seconds % (config.diagnostic_hours * 3600) == 0 or seconds == end:
-                    row = diagnostics(adapter, air, receiver, sea, ledger)
+                    row = diagnostics(adapter, air, receiver, sea, ledger, config)
                     writer.writerow(row)
                     f.flush()
                     append_diagnostics(output / "diagnostics.nc", row, adapter, identity)
@@ -1774,7 +1685,7 @@ def main(argv=None):
             dict(
                 status="completed" if end == config.days * DAY else "segment_completed",
                 wall_seconds=time.perf_counter() - start,
-                latest=diagnostics(adapter, air, receiver, sea, ledger),
+                latest=diagnostics(adapter, air, receiver, sea, ledger, config),
             ),
         )
         logger.info(

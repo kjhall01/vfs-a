@@ -176,7 +176,7 @@ def test_float32_full_physics_radiation_and_restart(source, config, tmp_path, de
         ra, rs, rr = c.advance(adapter, ra, receiver, rs, selected.physics_dt, selected)
         assert equal(report, rr)
         assert equal(payload, c.pack(adapter, ra, receiver, rs, "fp32", {}))
-        c.snapshot(tmp_path / "fp32.nc", adapter, air, receiver, sea)
+        c.snapshot(tmp_path, adapter, air, receiver, sea)
 
 
 @torch.no_grad()
@@ -265,5 +265,5 @@ def test_cuda_full_physics_radiation_cache_disk_restart_and_cpu_comparison(sourc
             ra, rs, rr = c.advance(a1, ra, r1, rs, config.physics_dt, cuda_config)
             assert equal(report1, rr)
             assert equal(right, copy_tree(c.pack(a1, ra, r1, rs, "compare", {}), device="cpu"))
-            c.snapshot(tmp_path / "cuda.nc", a1, air1, r1, sea1)
+            c.snapshot(tmp_path, a1, air1, r1, sea1)
     assert torch.are_deterministic_algorithms_enabled() == before_policy

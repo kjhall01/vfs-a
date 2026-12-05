@@ -87,7 +87,7 @@ def replay(args):
                                                             None, verified_grid=True)
             if args.snapshots:
                 flux = dict(dt=cfg.physics_dt, **{k: candidate["flux"][k] for k in ("precipitation", "evaporation")})
-                c.snapshot(args.snapshots / f"state_{distributed_air.time_seconds:08d}.nc",
+                c.snapshot(args.snapshots,
                            adapter, distributed_air, receiver, distributed_sea, last_flux=flux)
             for threads, (air, sea) in states.items():
                 torch.set_num_threads(threads)

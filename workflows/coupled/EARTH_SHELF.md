@@ -155,9 +155,9 @@ land fractions. A VFS `VoronoiMesh.save` operator cache can also supply its
 ordered centers. The campaign builds the configured operators from those centers.
 
 A new run writes snapshots and complete restarts as separate NetCDF4 datasets.
-Both carry native mesh connectivity, cell and edge positions, hybrid pressure
-coefficients, nominal and per-column reference thickness, and the number of
-active ocean layers. `land_cell_index` maps compact land fields back to mesh
+Each component carries native mesh connectivity, cell and edge positions, and
+its own vertical coordinates. Ocean output includes reference thickness and
+the number of active layers. `land_cell_index` maps compact land fields back to mesh
 cells. `soil_layer` is the soil midpoint in metres below ground. Geometry
 coordinates have no time axis. Instantaneous pressure and wet ocean midpoint
 depth in snapshots follow the evolving state.
@@ -167,7 +167,7 @@ from pathlib import Path
 import xarray as xr
 
 run = Path("runs/earth-shelf-40m-day1")
-with xr.open_dataset(run / "snapshots/state_00000000.nc") as ds:
+with xr.open_dataset(run / "ocean/snapshots/state_00000000.nc") as ds:
     wet_temperature = ds.ocean_temperature.where(ds.ocean_layer_depth.notnull())
     shelf = (ds.ocean_depth_m > 0) & (ds.ocean_depth_m <= 40)
     print(wet_temperature.isel(time=0, ocean_level=0).where(shelf, drop=True).load())
@@ -201,7 +201,7 @@ Omit the flag to run to the configured final day. The restart holds native progn
 inventories, the coupled clock, budget ledgers, and PyAM21 physics and radiation
 memory. Use xarray directly for inspection.
 
-Continue in place with `--output "$RUN_DIR" --restart`. To continue into another directory, use `--resume "$CHECKPOINT" --output "$NEW_RUN_DIR"` with the desired config and inputs. NetCDF restarts check the saved grid, state layout and clock. A run created by an older version can recover its original input paths from its old manifest.
+Continue in place with `--output "$RUN_DIR" --restart`. To continue into another directory, use `--resume "$CHECKPOINT" --output "$NEW_RUN_DIR"` with the desired config and inputs. NetCDF restarts check the saved grid, state layout and clock.
 
 ### Generate the mesh-matched geography
 

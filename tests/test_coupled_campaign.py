@@ -391,20 +391,22 @@ def test_coupled_restart_including_cached_radiation(source, config, tmp_path, na
         assert abs(r["radiation_energy_residual"]) < 2e-10 * 60
     with pytest.raises(ValueError, match="does not match"):
         c.unpack(p, adapter, receiver, sea, "different")
-    c.snapshot(tmp_path / "snapshot.nc", adapter, left, receiver, water)
+    c.snapshot(tmp_path, adapter, left, receiver, water)
     import xarray as xr
 
-    with xr.open_dataset(tmp_path / "snapshot.nc", decode_times=False) as ds:
+    with xr.open_dataset(tmp_path / "ocean/snapshots/state_00000120.nc", decode_times=False) as ds:
         assert ds.time.item() == 120 and ds.time.attrs["calendar"] == "julian"
         assert ds.ice_cold_content.shape == (1, config.cells, 2)
         torch.testing.assert_close(
             torch.tensor(ds.ice_temperature.values[0]), receiver.snow.temperature(water)
         )
-        assert ds.air_temperature.sizes["air_interface"] == config.atmosphere_levels + 1
         torch.testing.assert_close(
             torch.tensor(ds.ocean_eddy_energy.values[0]),
             water.coupled.ocean.specific_eddy_energy(),
         )
+
+    with xr.open_dataset(tmp_path / "atmos/snapshots/state_00000120.nc", decode_times=False) as ds:
+        assert ds.air_temperature.sizes["air_interface"] == config.atmosphere_levels + 1
 
 
 def test_cli_resume_and_last_good_on_failure(source, config, tmp_path, capsys):
@@ -444,7 +446,7 @@ def test_cli_resume_and_last_good_on_failure(source, config, tmp_path, capsys):
         == 0
     )
     assert json.loads((second / "status.json").read_text())["latest"]["seconds"] == 240
-    assert len(list((first / "snapshots").glob("*.nc"))) == 1
+    assert len(list((first / "atmos/snapshots").glob("*.nc"))) == 1
     real = c.advance
     count = 0
 

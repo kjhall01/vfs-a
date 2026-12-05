@@ -354,7 +354,7 @@ def _sample_io(output, adapter, air, receiver, sea, ledger, identity, timer):
             json.dumps(diag, indent=2, allow_nan=False) + "\n"
         )
     with timer.section("sample_netcdf_io"):
-        campaign.snapshot(output / "sample_snapshot.nc", adapter, air, receiver, sea)
+        campaign.snapshot(output, adapter, air, receiver, sea)
     with timer.section("sample_checkpoint_io"):
         campaign.save_restart(output / "sample_restart.nc", adapter, air, receiver, sea, identity, ledger)
     return {k: v["inclusive"]["total_s"] for k, v in timer.results().items()}

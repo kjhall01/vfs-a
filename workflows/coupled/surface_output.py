@@ -1,11 +1,13 @@
 """Cell-based surface fields from accepted coupling intervals, on the native grid."""
+from pathlib import Path
+
 import numpy as np
 import torch
 import xarray as xr
 
 from vfs.geometry.remap import _local_east_north_from_xyz
 
-from .grid_io import write_netcdf
+from .component_io import write_component_fields
 from .state_io import array, attach_mesh_attributes
 
 FLUX_ATTRS = {
@@ -111,12 +113,9 @@ def write_surface_mean(directory, grid, clock, start, end, sums):
     ds = ds.assign_coords(time=("time", [end], {**clock, "bounds": "time_bounds"}))
     ds["time_bounds"] = (("time", "bounds"), [[start, end]], clock)
     for name, attrs in {**FLUX_ATTRS, "sst": SST_ATTRS, **CURRENT_ATTRS}.items():
-        if name in CURRENT_ATTRS and name not in sums:
-            continue  # A partial window restored from an older checkpoint.
         mean = array(sums[name]) / (end - start)
         if name == "sst" or name in CURRENT_ATTRS:
             mean = np.where(ds.land_mask.values, np.nan, mean)
         ds[name] = (("time", "cell"), mean[None], {**attrs, "cell_methods": "time: mean"})
     attach_mesh_attributes(ds)
-    directory.mkdir(exist_ok=True)
-    write_netcdf(directory / f"surface_{end:08d}.nc", ds)
+    write_component_fields(directory, Path("averages") / f"surface_{end:08d}.nc", ds)
