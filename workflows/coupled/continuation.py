@@ -46,12 +46,9 @@ def latest_checkpoint(directory):
 
 
 def read_run_settings(directory):
-    """Read the editable config; recover input paths from older runs once."""
+    """Read the editable configuration and the input paths recorded for this run."""
     settings = json.loads((directory / "configuration.json").read_text())
-    run = settings.pop("_run", None)
-    if run is None:
-        legacy = directory / "manifest.json"
-        run = json.loads(legacy.read_text()) if legacy.is_file() else {}
+    run = settings.pop("_run")
     return {**run, "configuration": settings}
 
 
@@ -63,8 +60,6 @@ def recover_inputs(args, saved):
             continue
         if getattr(args, name) is None and paths.get(name):
             setattr(args, name, Path(paths[name]))
-    if not paths and args.mesh is None and saved.get("mesh", {}).get("path"):
-        args.mesh = Path(saved["mesh"]["path"])
     if args.geography is None and paths.get("island"):
         args.island = True
     if not saved.get("radiation_enabled", True) and args.radiation_data is None:
@@ -120,7 +115,7 @@ def archive_previous_output(directory, seconds, fields):
     root = directory / "history"
     root.mkdir(exist_ok=True)
     archive = Path(tempfile.mkdtemp(prefix=f"restart_{seconds:08d}_", dir=root))
-    for name in ("configuration.json", "manifest.json", "status.json", "last_good_restart.nc"):
+    for name in ("configuration.json", "status.json", "last_good_restart.nc"):
         path = directory / name
         if path.exists():
             # Campaign metadata and checkpoints publish by atomic replacement,
@@ -133,7 +128,7 @@ def archive_previous_output(directory, seconds, fields):
     if trace.exists():
         trace.rename(archive / trace.name)
     for folder, prefix in (("snapshots", "state_"), ("averages", "surface_")):
-        for component in ("", "atmos", "ocean", "land"):
+        for component in ("atmos", "ocean", "land"):
             relative = Path(component) / folder
             for path in (directory / relative).glob(f"{prefix}*.nc"):
                 stamp = path.stem.removeprefix(prefix)

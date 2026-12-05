@@ -284,7 +284,7 @@ physics memory, and unfinished averages.
 | `status.json` | Diagnostic output and termination | Completion/failure status, last committed time and metrics |
 | `last_good_restart.nc` | Caught error or interruption | Last complete coupled interval, never a partially applied exchange |
 
-New run directories use component output. In-place restarts of older runs keep their original output paths.
+Fresh runs and continued runs both write component output.
 Day 14 is written once. Absent ice categories have diagnostic T=273.15 K; mask
 these with `ice_area`. Snapshots and complete restarts are published by atomic replacement.
 Restarts store named arrays, scalars, and a description of the component state.

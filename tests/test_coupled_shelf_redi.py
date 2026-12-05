@@ -228,8 +228,8 @@ def test_prognostic_partial_columns_through_coupling_ale_and_disk_restart(
     assert report['ale_column_residual_J_m2'] < 1e-3
     after = sea.coupled.ocean.ocean.h
     torch.testing.assert_close(after / after.sum(-1, keepdim=True), ref / ref.sum(-1, keepdim=True))
-    c.snapshot(tmp_path / "active.nc", adapter, air, receiver, sea)
-    with xr.open_dataset(tmp_path / "active.nc", decode_times=False) as ds:
+    c.snapshot(tmp_path, adapter, air, receiver, sea)
+    with xr.open_dataset(tmp_path / "ocean" / c.snapshot_path(air.time_seconds), decode_times=False) as ds:
         np.testing.assert_array_equal(ds.ocean_active_layer_count, (active & domain.wet_cell[:, None]).sum(-1))
         wet = (active & domain.wet_cell[:, None]).cpu().numpy()
         np.testing.assert_array_equal(ds.ocean_layer_depth.notnull()[0], wet)

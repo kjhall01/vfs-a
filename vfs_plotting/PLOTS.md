@@ -10,13 +10,15 @@ Install the checkout once with `python -m pip install -e '.[plotting]'` in the n
 from pathlib import Path
 from vfs_plotting import summarize, plot_section, plot_field, plot_zonal_mean
 
-summary = summarize(Path("run/snapshots").glob("state_*.nc"), days=(15, 30))
+summary = summarize(Path("run/atmos/snapshots").glob("state_*.nc"), days=(15, 30))
 # For an instantaneous view instead, use summarize("last_good_restart.nc").
 
 ax = plot_section(summary, contours="zonal_wind")
 ax = plot_section(summary, contours="streamfunction", levels=[-100, -50, -25, 25, 50, 100])
 ax.set_ylim(1000, 100)  # focus on the troposphere
 ```
+
+For component snapshots, pass one stream. The summary opens the matching atmosphere and ocean files at each selected time.
 
 Temperature sets the colors in both sections. Pressure decreases upwards on a logarithmic axis. Use `pressure_scale="linear"` to give the lower atmosphere more space. Negative contours are dashed, positive contours solid. Wind is positive eastward. Positive streamfunction means a positive lid-to-pressure integral of northward mass transport. Its contour labels are in billions of kg/s. The default omits its zero contour to keep weak sign reversals aloft from dominating the figure. Pass `levels=` including zero to draw it.
 

@@ -129,6 +129,24 @@ def _sample_fields(state, wind_weights, latitude, bands, pressure):
     return xr.Dataset(result, coords={"lat": latitude, "pressure_hpa": pressure / 100})
 
 
+@contextmanager
+def _summary_state(path):
+    """Pair the two component snapshots needed for joint surface and air diagnostics."""
+    with open_state(path) as state:
+        component = state.attrs.get("component")
+        if component is None:
+            yield state
+            return
+        if component not in ("atmos", "ocean"):
+            raise ValueError("climate summaries require an atmosphere or ocean snapshot")
+        other = "ocean" if component == "atmos" else "atmos"
+        companion = path.parents[2] / other / "snapshots" / path.name
+        with open_state(companion) as sibling:
+            if sibling.attrs.get("component") != other or not state.time.identical(sibling.time):
+                raise ValueError(f"incompatible component or clock in {companion}")
+            yield xr.merge([state, sibling], join="exact", compat="equals", combine_attrs="override")
+
+
 def summarize(paths, days=None, lat_bins=36):
     """Return an xarray Dataset of latitude–pressure sections, cell maps and profiles.
 
@@ -160,7 +178,7 @@ def summarize(paths, days=None, lat_bins=36):
     bounds = np.linspace(-90, 90, lat_bins + 1)
     latitude = (bounds[1:] + bounds[:-1]) / 2
     for i, ((_, path), weight) in enumerate(zip(files, weights)):
-        with open_state(path) as state:
+        with _summary_state(path) as state:
             if i == 0:
                 # Keep the native polygons for map drawing; no horizontal regridding.
                 names = ["cell_xyz", "longitude", "latitude", "cell_area", "cells_on_edge",

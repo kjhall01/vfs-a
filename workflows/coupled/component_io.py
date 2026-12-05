@@ -20,7 +20,7 @@ def component_grid(ds, component):
     return ds.drop_vars([name for name in ds.coords if name.startswith(excluded)])
 
 
-def write_component_fields(path, ds):
+def write_component_fields(directory, relative_path, ds):
     groups = {"atmos": [], "ocean": [], "land": []}
     for name in ds.data_vars:
         if name == "time_bounds":
@@ -42,7 +42,7 @@ def write_component_fields(path, ds):
             fields.append("time_bounds")
         part = component_grid(ds.drop_vars(set(ds.data_vars) - set(fields)), component)
         part.attrs["component"] = component
-        dest = path.parent.parent / component / path.parent.name / path.name
+        dest = directory / component / relative_path
         dest.parent.mkdir(parents=True, exist_ok=True)
         write_netcdf(dest, part)
 

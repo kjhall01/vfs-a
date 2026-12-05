@@ -201,7 +201,7 @@ Omit the flag to run to the configured final day. The restart holds native progn
 inventories, the coupled clock, budget ledgers, and PyAM21 physics and radiation
 memory. Use xarray directly for inspection.
 
-Continue in place with `--output "$RUN_DIR" --restart`. To continue into another directory, use `--resume "$CHECKPOINT" --output "$NEW_RUN_DIR"` with the desired config and inputs. NetCDF restarts check the saved grid, state layout and clock. A run created by an older version can recover its original input paths from its old manifest.
+Continue in place with `--output "$RUN_DIR" --restart`. To continue into another directory, use `--resume "$CHECKPOINT" --output "$NEW_RUN_DIR"` with the desired config and inputs. NetCDF restarts check the saved grid, state layout and clock.
 
 ### Generate the mesh-matched geography
 

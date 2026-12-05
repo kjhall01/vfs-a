@@ -17,7 +17,7 @@ already available, you can run the command directly from the checkout.
 
 ```bash
 run=runs/earth-shelf-40m-day1
-python -m vfs_plotting "$run/snapshots/state_00086400.nc" ocean_temperature \
+python -m vfs_plotting "$run/ocean/snapshots/state_00086400.nc" ocean_temperature \
     --isel ocean_level=0 --wet-only --central-longitude 180 \
     --title 'Sea surface temperature at day 1' --output "$run/sst-day1.png"
 ```
@@ -39,11 +39,12 @@ whose active layers end above the selected index. `--cmap`, `--vmin` and
 import xarray as xr
 from vfs_plotting import plot_field
 
-with xr.open_dataset("snapshots/state_00086400.nc") as ds:
+with xr.open_dataset("ocean/snapshots/state_00086400.nc") as ds:
     sst = ds.ocean_temperature.isel(time=0, ocean_level=0).where(ds.land_mask == 0)
     artist = plot_field(sst, ds, central_longitude=180, title="Sea surface temperature")
     artist.figure.savefig("sst.png", dpi=180)
 
+with xr.open_dataset("atmos/snapshots/state_00086400.nc") as ds:
     wind = ds.air_normal_wind.isel(time=0, air_level=-1)
     plot_field(wind, ds, projection="3d", central_longitude=-45, cmap="RdBu_r",
                vmin=-40, vmax=40, title="Near-surface edge-normal wind")

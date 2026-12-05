@@ -33,27 +33,22 @@ def test_restart_selects_and_retains_full_column_upwind(source, config, tmp_path
     assert c.read_checkpoint(run / "restarts/restart_00000180.nc")["air"]["time_seconds"] == 180
 
 
-def test_restart_reads_edited_config_and_migrates_legacy_input_paths(config, source, tmp_path):
+def test_restart_reads_edited_config_and_reuses_input_paths(config, source, tmp_path):
     config_file, run = tmp_path / "settings.yaml", tmp_path / "run"
     config_file.write_text(yaml.safe_dump(asdict(config)))
     assert c.main(["--config", str(config_file), "--output", str(run), "--source", str(source),
                    "--island", "--smoke-no-radiation", "--stop-after-days", str(60 / c.DAY)]) == 0
     settings_file = run / "configuration.json"
     settings = json.loads(settings_file.read_text())
-    legacy = settings.pop("_run")
-    legacy["configuration"] = dict(settings)
-    legacy["source_sha256"] = {"retired.py": "historical"}
-    (run / "manifest.json").write_text(json.dumps(legacy))
     settings["atmosphere_vertical_momentum"] = "upwind"
     settings_file.write_text(json.dumps(settings))
 
     assert c.main(["--restart", "--output", str(run), "--stop-after-days", str(120 / c.DAY)]) == 0
     updated = json.loads(settings_file.read_text())
     assert updated["atmosphere_vertical_momentum"] == "upwind"
-    assert updated["_run"]["inputs"] == legacy["inputs"]
+    assert updated["_run"]["inputs"] == settings["_run"]["inputs"]
     assert updated["_run"]["radiation_enabled"] is False
     assert not (run / "manifest.json").exists()
-    assert list((run / "history").glob("*/manifest.json"))
     assert (run / "restarts/restart_00000120.nc").is_file()
 
 
@@ -81,6 +76,8 @@ def test_restart_in_place_replays_partial_average_without_duplicate_outputs(conf
     monkeypatch.setattr(c, "snapshot_times", lambda days: [0, 120, 360])
     assert c.main(flags + ["--output", str(full)] + until(360)) == 0
     assert c.main(flags + ["--output", str(run)] + until(120)) == 0
+    assert not (run / "snapshots").exists()
+    assert not (run / "averages").exists()
     start = run / "restarts/restart_00000120.nc"
     assert c.read_checkpoint(start)["surface_output"]["start"] == 0
     with xr.open_dataset(run / "atmos/snapshots/state_00000000.nc", decode_times=False) as initial:
@@ -185,6 +182,9 @@ def test_mix_component_ics_from_different_dates(config, source, tmp_path, monkey
     monkeypatch.setattr(c, "snapshot_times", lambda days: [0, 120])
     old = tmp_path / "old"
     assert c.main(flags + ["--output", str(old)]) == 0
+    from vfs_plotting import summarize
+    summary = summarize(sorted((old / "atmos/snapshots").glob("state_*.nc")), lat_bins=4)
+    assert "sst" in summary and "zonal_wind" in summary
     donor = tmp_path / "legacy_atmos.nc"
     with xr.open_dataset(old / "atmos/snapshots/state_00000120.nc", decode_cf=False) as ds:
         ds = ds.load()

@@ -20,18 +20,19 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from workflows.pyam21.setup import example
 from workflows.pyam21.dynamics import advance_dynamics, pressure_velocity
-from workflows.coupled.grid_io import read_mesh, read_geography, write_netcdf
+from workflows.coupled.grid_io import read_mesh, read_geography
 from workflows.coupled.state_io import (
-    FIELDS, append_diagnostics, attach_mesh_attributes, checkpoint, clock_attrs,
+    append_diagnostics, checkpoint, clock_attrs,
     grid_coordinates, read_checkpoint,
 )
 from workflows.coupled.continuation import (
     archive_previous_output, check_grid, check_state_layout, latest_checkpoint,
     lock_run, read_run_settings, recover_inputs,
 )
-from workflows.coupled.component_io import apply_initial_conditions, write_initial_conditions, write_component_fields
+from workflows.coupled.component_io import apply_initial_conditions, write_initial_conditions
+from workflows.coupled.snapshots import snapshot, snapshot_path
 from workflows.coupled.surface_output import (SurfaceAverages, sea_surface_temperature,
-                                              snapshot_fields, surface_currents, write_surface_mean)
+                                              surface_currents, write_surface_mean)
 from workflows.coupled.driver import exchange_step
 from workflows.coupled.schedule import ocean_events, event_due
 from workflows.coupled.ice_temperature import (
@@ -1116,116 +1117,6 @@ def save_restart(path, adapter, air, receiver, sea, identity, ledger, *, average
                grid=grid_coordinates(adapter, air, receiver, sea), time_attrs=clock_attrs(adapter))
 
 
-def snapshot(path, adapter, air, receiver, sea, *, last_flux=None, split=False):
-    """Native mesh NetCDF; instantaneous snapshots, never time averages."""
-    import xarray as xr
-
-    f = adapter.model.physical_fields(air.atmosphere)
-    s = sea.coupled.ocean.ocean
-
-    def array(x):
-        return x.detach().cpu().numpy()
-
-    data = {
-        "air_temperature": (
-            ("cell", "air_interface"),
-            array(f["temperature"]),
-            {"units": "K"},
-        ),
-        "air_pressure": (
-            ("cell", "air_interface"),
-            array(adapter.model.column.interface_pressure(air.atmosphere.ps)),
-            {"units": "Pa"},
-        ),
-        "surface_pressure": (
-            ("cell",),
-            array(air.atmosphere.ps.reshape(-1)),
-            {"units": "Pa"},
-        ),
-        "air_normal_wind": (
-            ("edge", "air_level"),
-            array(air.atmosphere.u_e),
-            {"units": "m s-1"},
-        ),
-        "cloud_fraction": (("cell", "air_interface"), array(air.cloud_fraction), {"units": "1"}),
-        "ocean_temperature": (
-            ("cell", "ocean_level"),
-            array(s.temperature()),
-            {"units": "degC", "long_name": "Conservative Temperature"},
-        ),
-        "ocean_salinity": (
-            ("cell", "ocean_level"),
-            array(s.salinity()),
-            {"units": "g kg-1"},
-        ),
-        "ocean_thickness": (("cell", "ocean_level"), array(s.h), {"units": "m"}),
-        "ocean_normal_wind": (
-            ("edge", "ocean_level"),
-            array(s.u_e),
-            {"units": "m s-1"},
-        ),
-        "ocean_tke": (
-            ("cell", "ocean_level"),
-            array(sea.coupled.ocean.specific_tke()),
-            {"units": "m2 s-2"},
-        ),
-        "ocean_eddy_energy": (
-            ("cell", "ocean_level"),
-            array(sea.coupled.ocean.specific_eddy_energy()),
-            {"units": "J kg-1", "long_name": "mesoscale eddy energy reservoir"},
-        ),
-        "ice_area": (("cell", "category"), array(sea.coupled.ice.area), {"units": "1"}),
-        "ice_volume": (
-            ("cell", "category"),
-            array(sea.coupled.ice.volume),
-            {"units": "m"},
-        ),
-        "ice_temperature": (
-            ("cell", "category"),
-            array(receiver.snow.temperature(sea)),
-            {
-                "units": "K",
-                "comment": "273.15 on absent categories; mask using ice_area",
-            },
-        ),
-        "ice_cold_content": (
-            ("cell", "category"),
-            array(sea.cold_content),
-            {"units": "J m-2"},
-        ),
-        "ice_normal_wind": (
-            ("edge", "ice_level"),
-            array(sea.coupled.ice.velocity),
-            {"units": "m s-1"},
-        ),
-        "snow_mass": (("cell", "category"), array(sea.snow_mass), {"units": "kg m-2"}),
-    }
-    if sea.land is not None:
-        for name, field in vars(sea.land).items():
-            dims = ("land_cell", "soil_layer") if field.ndim == 2 else ("land_cell",)
-            data["land_" + name] = (dims, array(field), {"units": FIELDS["land_" + name][1]})
-    for k in ("vapor", "liquid", "ice"):
-        data["air_" + k] = (
-            ("cell", "air_interface"),
-            array(f[k]),
-            {"units": "kg kg-1"},
-        )
-    grid = grid_coordinates(adapter, air, receiver, sea)
-    ds = xr.Dataset(data).expand_dims(time=[air.time_seconds]).assign_coords(grid.coords)
-    ds.attrs.update(grid.attrs, vfs_format="coupled_snapshot_v1", description="VFS coupled instantaneous state")
-    ds.time.attrs.update(clock_attrs(adapter))
-    snapshot_fields(ds, sea, last_flux, clock_attrs(adapter), receiver.H.model.ocean.domain)
-    h = ds.ocean_thickness
-    depth = (h.cumsum("ocean_level") - h / 2).where((h > 0) & (ds.land_mask == 0))
-    depth.attrs.update(long_name="ocean layer midpoint below instantaneous free surface", units="m", positive="down")
-    ds = ds.set_coords("air_pressure").assign_coords(ocean_layer_depth=depth)
-    attach_mesh_attributes(ds)
-    if split:
-        write_component_fields(path, ds)
-    else:
-        write_netcdf(path, ds)
-
-
 def run_logger(output, verbose):
     """One run owns its handlers; no global logging configuration is changed."""
     logger = logging.Logger("vfs.coupled.campaign", level=logging.INFO)
@@ -1395,13 +1286,10 @@ def main(argv=None):
             if read_run_settings(output) != previous:
                 raise ValueError("campaign metadata changed while opening the run; retry --restart")
             args.resume = latest_checkpoint(output)
-            # Older manifests lack the external geography path. The NetCDF
-            # checkpoint carries the ordered grid and the static land/bed fields.
-            if (explicit_mesh is None and (args.mesh is not None or previous.get("mesh", {}).get("kind") == "saved_generators")
-                    and (args.mesh is None or not args.mesh.is_file())):
+            # The checkpoint carries the grid if a recorded input has moved.
+            if explicit_mesh is None and args.mesh is not None and not args.mesh.is_file():
                 args.mesh = args.resume
-            if (explicit_geography is None and not args.island and (args.geography is not None or previous.get("geography_sha256"))
-                    and (args.geography is None or not args.geography.is_file())):
+            if explicit_geography is None and args.geography is not None and not args.geography.is_file():
                 args.geography = args.resume
         elif any(path.name != ".campaign.lock" for path in output.iterdir()):
             parser.error("output directory must be new/empty; use --restart to continue in place")
@@ -1562,10 +1450,8 @@ def main(argv=None):
             saved_output = copy_tree(saved_output, device=adapter.model.mesh.cell_area.device)
         averages = SurfaceAverages(period, air.time_seconds, saved_output)
 
-        split = previous.get("component_output", False) if args.restart else True
-
         def emit_mean(start, stop, amounts):
-            write_surface_mean(output / "averages", grid, clock, start, stop, amounts, split=split)
+            write_surface_mean(output, grid, clock, start, stop, amounts)
 
         row = diagnostics(adapter, air, receiver, sea, ledger, config)
         fields, csv_last, nc_last = list(row), None, None
@@ -1573,14 +1459,14 @@ def main(argv=None):
             fields, csv_last, nc_last = archive_previous_output(output, air.time_seconds, fields)
         atomic_json(output / "configuration.json", {
             **asdict(config),
-            "_run": {"component_output": split, "initial_conditions": previous.get("initial_conditions",
-                     {k: str(v.resolve()) for k, v in donors.items()}), "inputs": run_inputs, "radiation_enabled": not args.smoke_no_radiation},
+            "_run": {
+                "inputs": run_inputs,
+                "initial_conditions": previous.get("initial_conditions", {k: str(v.resolve()) for k, v in donors.items()}),
+                "radiation_enabled": not args.smoke_no_radiation,
+            },
         })
-        if args.restart:
-            (output / "manifest.json").unlink(missing_ok=True)  # Archived before replacing the settings.
         accepted = True
-        legacy_window = averages.sums and "uos" not in averages.sums
-        if legacy_window or (saved_output and saved_output["period"] != period) or air.time_seconds == config.days * DAY:
+        if (saved_output and saved_output["period"] != period) or air.time_seconds == config.days * DAY:
             averages.flush(air.time_seconds, emit_mean)
         if args.energy_trace:
             energy_trace = EnergyTrace(output / "energy_stages.jsonl",
@@ -1653,23 +1539,14 @@ def main(argv=None):
             print((output / "status.json").read_text(), flush=True)
             return 0
         scheduled = set(snapshot_times(config.days))
-        snapshot_dir = output / "snapshots"
-        if split and not args.restart:
+        if not args.restart:
             write_initial_conditions(output, pack(adapter, air, receiver, sea, identity, {}), grid, clock)
-        if not split:
-            snapshot_dir.mkdir(exist_ok=args.restart)
         restarts = output / "restarts"
         restarts.mkdir(exist_ok=args.restart)
-        streams = (["atmos", "ocean"] + (["land"] if sea.land is not None else [])) if split else [""]
-        initial_name = f"state_{air.time_seconds:08d}.nc"
-        if air.time_seconds in scheduled and not all((output / c / "snapshots" / initial_name).exists() for c in streams):
-            snapshot(
-                snapshot_dir / f"state_{air.time_seconds:08d}.nc",
-                adapter,
-                air,
-                receiver,
-                sea, last_flux=averages.last, split=split,
-            )
+        components = ("atmos", "ocean", "land") if sea.land is not None else ("atmos", "ocean")
+        initial_path = snapshot_path(air.time_seconds)
+        if air.time_seconds in scheduled and not all((output / name / initial_path).exists() for name in components):
+            snapshot(output, adapter, air, receiver, sea, last_flux=averages.last)
             logger.info("Wrote initial snapshot at day %.6f", air.time_seconds / DAY)
         initial_restart = restarts / f"restart_{air.time_seconds:08d}.nc"
         if not initial_restart.exists():
@@ -1764,13 +1641,7 @@ def main(argv=None):
                 if seconds == config.days * DAY:
                     averages.flush(seconds, emit_mean)
                 if seconds in scheduled:
-                    snapshot(
-                        snapshot_dir / f"state_{seconds:08d}.nc",
-                        adapter,
-                        air,
-                        receiver,
-                        sea, last_flux=averages.last, split=split,
-                    )
+                    snapshot(output, adapter, air, receiver, sea, last_flux=averages.last)
                     logger.info("Wrote snapshot at day %.6f", seconds / DAY)
                 if seconds % (config.diagnostic_hours * 3600) == 0 or seconds == end:
                     row = diagnostics(adapter, air, receiver, sea, ledger, config)
