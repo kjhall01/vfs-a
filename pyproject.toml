@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest"]
+soda4 = ["gsw"]
 data = ["dask", "gcsfs", "zarr"]
 diagnostics = ["imageio", "imageio-ffmpeg", "matplotlib"]
 plotting = ["cartopy", "imageio", "imageio-ffmpeg", "matplotlib"]

@@ -240,6 +240,42 @@ calls. Real-data validation of this correction remains pending.
 tail -f aquaplanet-16384-365d/run.log
 ```
 
+## Preparing SODA4 ocean and ice initial conditions
+
+From the checkout, use the PyAM21 campaign environment with GSW installed
+(`python -m pip install '.[soda4]'` if needed). The generator accepts the
+campaign YAML or a saved run's `configuration.json`. For a partial-cell Earth
+run, supply the same ordered mesh and edited geography you will launch with.
+
+```bash
+python -u -m workflows.coupled.soda4_ic \
+  --config "$OLD_RUN/configuration.json" --mesh "$MESH" --geography "$GEO" \
+  --source "$DATA/PyAM21" --cache "$DATA/soda4-cache" --output "$IC" \
+  --use-supported-ts
+```
+
+The tool prepares a day-zero ocean–ice file for January 1 of the configured
+start year. It uses curl to fetch missing SODA4.15.2 five-day ocean and ice
+files and reuses matching files in the cache. By default it uses the January 2
+filename. Use `--source-date YYYY-MM-DD` to select another filename whose
+record covers the start date. IC preparation runs on CPU and needs no
+radiation tables. Supply a new output filename each time.
+
+By default the remap samples every fourth native row and column. Use
+`--stride 1` to include all source samples. The tool bins samples by area
+inside each target Voronoi cell, converts practical salinity and potential
+temperature with GSW, integrates profiles over the target layers and projects
+velocity onto native edge normals. It fills missing profile levels by vertical
+interpolation and reports the distance when a wet cell needs a neighboring
+profile. `--use-supported-ts` excludes source pairs outside the model's
+thermodynamic domain before averaging. The file records the source dates,
+stride and exclusion counts.
+
+The ocean starts with the target reference layer thicknesses. Ice starts
+with zero drift, remapped concentration, solid and snow inventories, and a
+local ice–ocean phase adjustment. Pass the result as `--ocean-ice-ic "$IC"`
+in the fresh campaign. An independent `--atmos-ic` can supply the weather.
+
 ## Initializing each component
 
 For a new day-zero experiment, choose each donor independently. Unspecified
