@@ -330,7 +330,8 @@ def snapshot_times(days=365):
 
 def read_config(path):
     """Load model options from a campaign YAML or a saved run configuration."""
-    settings = yaml.safe_load(path.read_text())
+    text = path.read_text()
+    settings = json.loads(text) if path.suffix.lower() == ".json" else yaml.safe_load(text)
     if not isinstance(settings, dict):
         raise ValueError("configuration must be a YAML/JSON dictionary")
     settings.pop("_run", None)

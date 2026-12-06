@@ -54,15 +54,20 @@ def selected_state(payload, component):
     return {key: payload[key] for key in keys}
 
 
+def write_component_ic(path, component, payload, grid, clock):
+    state = selected_state(payload, component)
+    checkpoint(path, dict(state, fingerprint=payload["fingerprint"]), grid=component_grid(grid, component),
+               time_attrs=clock, component=component, seconds=payload["air"]["time_seconds"])
+
+
 def write_initial_conditions(directory, payload, grid, clock):
     for component in ("atmos", "ocean", "land"):
         if component == "land" and "land" not in payload:
             continue
         path = directory / component / "initial.nc"
         path.parent.mkdir(exist_ok=True)
-        state = selected_state(payload, component)
-        checkpoint(path, dict(state, fingerprint=payload["fingerprint"]), grid=component_grid(grid, component),
-                   time_attrs=clock, component=component, seconds=payload["air"]["time_seconds"])
+        write_component_ic(path, component, payload, grid, clock)
+
 
 
 def atmosphere_from_snapshot(ds, adapter, air):
