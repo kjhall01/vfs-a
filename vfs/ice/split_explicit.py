@@ -44,6 +44,18 @@ def split_explicit_dynamics(model, state, dt, max_dt, **options):
     del predictor, rhs, trial
     wave = subcycle(mesh, eta, q, depth, forcing, gravity, dt, max_dt)
 
+    # Center the rotational forcing on the predicted transport. Holding its
+    # initial value over a long gravity-wave step can excite inertial motion.
+    rotation = ocean.ocean.base.dynamics.mechanical.rotation_acceleration
+    initial_rotation = rotation(s)
+    safe_depth = torch.where(depth > 0, depth, 1.)
+    for _ in range(2):
+        midpoint_offset = (wave.mean_transport - q) / safe_depth
+        rotating = s.with_tensors(torch.where(opening > 0, s.u_e + midpoint_offset, 0.),
+                                  s.h, s.temp_h, s.salt_h, s.tracer_h)
+        correction = (opening * (rotation(rotating) - initial_rotation)).sum(1, keepdim=True)
+        wave = subcycle(mesh, eta, q, depth, forcing + correction, gravity, dt, max_dt)
+
     def stage(current, stage_dt, **stage_options):
         layer = current.coupled.ocean.ocean
         widths = mechanical.edge_thickness(layer, layer.h)

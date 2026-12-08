@@ -47,9 +47,9 @@ def test_shelf_flux_matches_wave_and_restart_replays(config, source, tmp_path):
     with patch("vfs.ice.split_explicit.subcycle", side_effect=capture):
         stage, _ = receiver.snow.dynamics_step(sea, cfg.ocean_dt, integrator="split_explicit",
                                                barotropic_dt=cfg.barotropic_dt, drag=False)
-    assert len(waves) == 1
+    assert waves
     end = stage.coupled.ocean.ocean
-    torch.testing.assert_close(end.column.eta(end.h), waves[0].eta, atol=4e-12, rtol=1e-11)
+    torch.testing.assert_close(end.column.eta(end.h), waves[-1].eta, atol=4e-12, rtol=1e-11)
     assert end.u_e[~domain.active_edge_layers].count_nonzero() == 0
     for field in ("h", "salt_h", "temp_h", "tracer_h"):
         before = getattr(moving, field)
@@ -93,9 +93,9 @@ def test_nonlinear_wave_converges_to_native_hamiltonian_solution(config, source)
                                        ice=bare), snow_mass=0. * sea.snow_mass, cold_content=0. * sea.cold_content)
     initial_energy = receiver.snow.total_energy(sea)
 
-    def evolve(dt, integrator):
+    def evolve(dt, integrator, duration=2400):
         out = sea
-        for _ in range(2400 // dt):
+        for _ in range(duration // dt):
             out, _ = receiver.snow.dynamics_step(out, dt, integrator=integrator,
                                                   barotropic_dt=dt / 8, drag=False)
         o = out.coupled.ocean.ocean
@@ -108,3 +108,10 @@ def test_nonlinear_wave_converges_to_native_hamiltonian_solution(config, source)
     for k in (0, 1):
         assert (coarse[k] - reference[k]).norm() > 3. * (fine[k] - reference[k]).norm()
     assert fine[2].abs() < coarse[2].abs()
+
+    # Detect secular rotational splitting error against the wave's own energy
+    # scale. Absolute thermal enthalpy would obscure several orders of magnitude.
+    mechanical = receiver.H.model.energy.base.mechanical
+    initial_wave = mechanical.terms(water)["free_surface"] / mesh.cell_area.sum()
+    _, _, day_drift = evolve(1200, "split_explicit", duration=86400)
+    assert day_drift.abs() < 0.01 * initial_wave
