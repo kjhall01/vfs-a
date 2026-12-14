@@ -1,4 +1,4 @@
-"""In-place continuation of a coupled run and validation of its native checkpoint grid."""
+"""Forking or continuing a coupled run and validating its native checkpoint grid."""
 import csv
 import json
 import os
@@ -43,6 +43,32 @@ def latest_checkpoint(directory):
         if ds.attrs.get("vfs_format") != "coupled_restart_v1" or ds.time.item() != seconds:
             raise ValueError(f"invalid coupled checkpoint or inconsistent clock in {path}")
     return path
+
+
+def configure_fork(args, fork):
+    """Apply a one-time NetCDF fork. Paths follow the CLI working directory."""
+    if args.restart:
+        raise ValueError("a fork starts a new run. For --restart omit the fork config")
+    if not isinstance(fork, dict) or set(fork) != {"checkpoint", "output", "time_seconds"}:
+        raise ValueError("fork requires checkpoint, output and time_seconds")
+    if any(not isinstance(fork[k], str) or not fork[k].strip() for k in ("checkpoint", "output")):
+        raise ValueError("fork checkpoint and output must be nonempty paths")
+    expected = fork["time_seconds"]
+    if type(expected) is not int or expected < 0:
+        raise ValueError("fork time_seconds must be a nonnegative integer")
+    args.resume = args.resume or Path(fork["checkpoint"])
+    args.output = args.output or Path(fork["output"])
+    if args.resume.suffix != ".nc" or not args.resume.is_file():
+        raise ValueError(f"missing NetCDF fork checkpoint {args.resume}, specify --resume FILE.nc")
+    with xr.open_dataset(args.resume, decode_cf=False) as ds:
+        if ds.attrs.get("vfs_format") != "coupled_restart_v1" or not {"time", "air_time_seconds"} <= set(ds.variables):
+            raise ValueError(f"expected a coupled restart in {args.resume}")
+        for name in ("time", "air_time_seconds"):
+            if ds[name].item() != expected:
+                raise ValueError(f"fork requires checkpoint at {expected} seconds, got {name}={ds[name].item()}")
+        args.mesh = args.mesh or args.resume
+        if "land_cell_index" in ds and not args.island:
+            args.geography = args.geography or args.resume
 
 
 def read_run_settings(directory):

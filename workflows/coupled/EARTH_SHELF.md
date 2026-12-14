@@ -1,5 +1,8 @@
 # Coupled Earth shelf pilot
 
+To continue the day-847 Earth checkpoint with the experimental atmospheric
+options, use the [restart preset and launch instructions](CAMPAIGN.md#fork-the-day-847-earth-run).
+
 The campaign advances the native moist atmosphere and PyAM21 physics, seasonally
 forced SeaEsfRad radiation, land and runoff, ocean, moving sea ice and snow.
 With `shelf_redi: true`, resolved ocean transport intersects the left and
@@ -16,7 +19,7 @@ circulation with a vertical return flow. Redi averages native concentrations
 onto the partial cells and returns fluxes through the transpose of that map.
 Both use the prognostic inventories for their local eddy-energy settlement.
 
-Both Earth presets enable `partial_cell_layers: true`. Each wet column uses the
+The Earth shelf presets enable `partial_cell_layers: true`. Each wet column uses the
 reference interfaces above its seabed. The last layer ends at the bed. A bottom
 sliver thinner than one quarter of its nominal layer merges into the layer above.
 In trenches the last nominal layer extends down to the bed. For example, at

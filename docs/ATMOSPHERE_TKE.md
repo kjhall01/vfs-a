@@ -7,6 +7,9 @@ yet exchange the new prognostic. Ordinary CPU threads are supported.
 
 ## Restart experiment
 
+The [day-847 campaign preset](../workflows/coupled/CAMPAIGN.md#fork-the-day-847-earth-run)
+selects all four transport, remapping and turbulence options for a new run directory.
+
 Fork a native NetCDF restart into a fresh directory. For a shelf campaign,
 use the original configuration, PyAM21 checkout and radiation data.
 

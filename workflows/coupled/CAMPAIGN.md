@@ -10,6 +10,43 @@ prognostic thermal store; its temperature is no longer a prescribed boundary.
 It starts from merged PR #88. This is an initial spin-up experiment: no
 365-day stability or equilibrated-climate result is claimed.
 
+## Fork the day-847 Earth run
+
+The [day-847 preset](earth_shelf_4096_day847_tke.yaml) enables full-column
+upwind momentum, locally limited entropy upwinding, smooth layer-enthalpy
+reconstruction and native atmospheric TKE. The 4,096-cell run uses 32 air
+layers and 40 nominal ocean layers, 600 s air dynamics, 1,200 s ocean
+dynamics and 2,400 s physics. Radiation and ALE run every 4,800 s.
+The stop is **absolute day 1,095** on the original clock. The preset uses
+CPU float64. Use `--device cuda:0` for a CUDA run. Keep the full mesh for TKE.
+
+From the repository root, supply the PyAM21 checkout and SeaEsf tables.
+The default checkpoint path is `input-data/last_good_restart(6).nc`.
+If the file lives elsewhere, add `--resume "$RESTART"` with its actual path.
+
+```bash
+python -u workflows/coupled/campaign.py \
+  --config workflows/coupled/earth_shelf_4096_day847_tke.yaml \
+  --source "$PYAM21" --radiation-data "$SEA_ESF" --verbose
+```
+
+The YAML `fork` block applies only on this first launch. Paths are relative
+to the launch directory. The driver checks the NetCDF clock against
+`time_seconds` (73,214,400, or day 847 at 09:20). It uses the checkpoint
+for the mesh, land and ocean geography, weather, radiation cache and
+cumulative budgets. The new TKE reservoir starts at zero. Compare budget
+**changes** to the first diagnostics row to exclude inherited drift.
+
+The default output is `runs/earth-4096-day847-tke`. An explicit `--output`
+overrides it. Every fork requires a new or empty directory. To check one
+interval and its replay first, append `--preflight --output runs/day847-check`
+to the launch command. To continue the new run after a stop, use its own
+stored settings and latest checkpoint.
+
+```bash
+python -u workflows/coupled/campaign.py --restart --output runs/earth-4096-day847-tke --verbose
+```
+
 ## CPU workers, ordered transport and sea-ice drag
 
 A coastal CPU campaign can opt into the three features together. For example,
@@ -29,7 +66,7 @@ and [sea-ice stress substeps](../../docs/ICE_STRESS_SUBSTEPS.md) describe the te
 
 Set `atmosphere_vertical_momentum: upwind` in the campaign YAML for first-order
 donor-cell vertical transport of horizontal wind across every interior
-atmospheric interface. Older configurations and all shipped presets use
+atmospheric interface. Configurations that omit the option use
 `centered`. The CLI overrides the config for either atmospheric RK integrator.
 For example, from this checkout, continue an existing NetCDF run with
 
@@ -64,8 +101,7 @@ Either option can be used independently.
 ## Vertical entropy and column reconstruction
 
 Two independent experimental options control the atmospheric thermal profile.
-Older settings and shipped presets retain centered entropy transport and the
-minimum-norm reconstruction. Both atmospheric RK integrators and the CPU
+The defaults are centered entropy transport and minimum-norm reconstruction. Both atmospheric RK integrators and the CPU
 worker paths use the selected options.
 
 | Experiment | `atmosphere_vertical_entropy` | `column_remap` |

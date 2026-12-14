@@ -27,7 +27,7 @@ from workflows.coupled.state_io import (
 )
 from workflows.coupled.continuation import (
     archive_previous_output, check_grid, check_state_layout, latest_checkpoint,
-    lock_run, read_run_settings, recover_inputs,
+    configure_fork, lock_run, read_run_settings, recover_inputs,
 )
 from workflows.coupled.component_io import apply_initial_conditions, write_initial_conditions
 from workflows.coupled.snapshots import snapshot, snapshot_path
@@ -340,14 +340,22 @@ def snapshot_times(days=365):
     return early + list(range(15 * DAY, end + 1, DAY))
 
 
-def read_config(path):
-    """Load model options from a campaign YAML or a saved run configuration."""
+def _load_config(path):
+    """Separate one-time fork instructions from persistent model settings."""
     text = path.read_text()
     settings = json.loads(text) if path.suffix.lower() == ".json" else yaml.safe_load(text)
     if not isinstance(settings, dict):
         raise ValueError("configuration must be a YAML/JSON dictionary")
     settings.pop("_run", None)
-    return settings
+    if "fork" in settings and not isinstance(settings["fork"], dict):
+        raise ValueError("fork must be a dictionary")
+    fork = settings.pop("fork", None)
+    return settings, fork
+
+
+def read_config(path):
+    """Load model options without starting a fork (e.g. for a profiler)."""
+    return _load_config(path)[0]
 
 
 def rest_thickness(config):
@@ -1253,6 +1261,13 @@ def main(argv=None):
         help="Also print initialization/progress to the terminal; run.log is always written",
     )
     args = parser.parse_args(argv)
+    if args.config:
+        settings, fork = _load_config(args.config)
+        if fork is not None:
+            try:
+                configure_fork(args, fork)
+            except (ValueError, FileNotFoundError) as error:
+                parser.error(str(error))
     donors = {name: path for name, path in (("atmos", args.atmos_ic), ("ocean", args.ocean_ice_ic),
                                             ("land", args.land_ic)) if path is not None}
     if donors and (args.resume or args.restart):
@@ -1281,12 +1296,9 @@ def main(argv=None):
                      "atmosphere_vertical_momentum", "atmosphere_vertical_entropy", "column_remap", "atmosphere_turbulence",
                      "ocean_ct_limiter")
     overrides = {name: getattr(args, name) for name in override_keys if getattr(args, name) is not None}
-    if args.config:
-        settings = read_config(args.config)
-    elif args.restart:
-        settings = previous["configuration"]
-    else:
-        settings = read_config(Path(__file__).with_name("coupled_aquaplanet_1yr.yaml"))
+    if not args.config:
+        settings = (previous["configuration"] if args.restart else
+                    read_config(Path(__file__).with_name("coupled_aquaplanet_1yr.yaml")))
     config = CampaignConfig(**(settings | overrides)).validate()
     if args.coupled_workers is not None and not config.resident_coupled:
         parser.error("--coupled-workers requires --resident-coupled or resident_coupled: true in the config")
