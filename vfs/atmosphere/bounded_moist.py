@@ -52,11 +52,15 @@ class BoundedGibbs:
     Semidiscrete work closure does not imply exact finite-step energy.
     """
 
-    def __init__(self, base, vapor_floor=1e-14, dry_floor=1e-14, *, vertical_momentum="centered"):
+    def __init__(self, base, vapor_floor=1e-14, dry_floor=1e-14, *,
+                 vertical_momentum="centered", vertical_entropy="centered"):
         if vertical_momentum not in ("centered", "upwind"):
             raise ValueError("vertical_momentum must be centered or upwind")
+        if vertical_entropy not in ("centered", "upwind"):
+            raise ValueError("vertical_entropy must be centered or upwind")
         self.fixed_mesh_transport = None
         self.vertical_momentum = vertical_momentum
+        self.vertical_entropy = vertical_entropy
         self.base = base
         self.vapor_floor, self.dry_floor = vapor_floor, dry_floor
         # Heat allocation closes the work from the actual limited Gibbs flux.
@@ -88,6 +92,18 @@ class BoundedGibbs:
         surface = torch.zeros_like(entropy_gradient[:, :1])
         entropy_source = torch.cat((surface, entropy_interior, surface), dim=1)
         return acceleration, entropy_source, heat
+
+    @staticmethod
+    def _upwind_entropy(specific_entropy, water, eta, flux):
+        """Donor minus centered entropy at the same transported composition.
+
+        The limiter already adds eta·(q_face - q_center). Add the difference
+        below to obtain s_donor + eta·(q_face - q_donor). This avoids a
+        spurious heat flux from the choice of species entropy reference.
+        Downward flow is positive. Zero flow needs no trace correction.
+        """
+        thermal_jump = specific_entropy.diff(dim=1) - (eta * water.diff(dim=1)).sum(-1)
+        return -0.5 * flux.sign() * thermal_jump
 
     def evaluate(self, s, dt, *, include_carrier_graph=False):
         """Return the dt-budgeted RHS and ledger/limiter diagnostics.
@@ -148,12 +164,13 @@ class BoundedGibbs:
             * interface_pressure_mass(s.column.interface_pressure(target_ps).diff())
         ).flatten()
         floors = species_fractions.new_tensor([self.dry_floor, self.vapor_floor, 0.0, 0.0])
+        eta = 0.5 * (composition_entropy[i] + composition_entropy[j])
         face_entropy, face_fractions, info = limited_traces(
             mass.flatten(),
             species_fractions.reshape(-1, 4),
             high_traces[:, 0],
             high_fractions,
-            0.5 * (composition_entropy[i] + composition_entropy[j]),
+            eta,
             i,
             j,
             F,
@@ -177,6 +194,22 @@ class BoundedGibbs:
         work = F * work_per_carrier
         heat = (-work).clamp_min(0)
         mechanical_b = torch.where(work < 0, 0.0, work_per_carrier)
+        if self.vertical_entropy == "upwind":
+            # As with the limiter, pay positive scalar work by the exact
+            # carrier transpose. Return negative work locally as heat.
+            nh = mesh.nEdges * dm.shape[1]
+            flux = F[nh:].reshape_as(transport["omega"])
+            ds = self._upwind_entropy(
+                specific_entropy, water_fractions, eta[nh:].reshape(*flux.shape, 3), flux
+            )
+            face_entropy = torch.cat((face_entropy[:nh], face_entropy[nh:] + ds.flatten()))
+            b = covector_jump[nh:, 0] * ds.flatten()
+            power = F[nh:] * b
+            released = (-power).clamp_min(0)
+            heat = torch.cat((heat[:nh], heat[nh:] + released))
+            entropy_b = torch.cat((F.new_zeros(nh), torch.where(power > 0, b, 0.0)))
+            info["vertical_entropy_work_W"] = power.reshape_as(flux)
+            info["vertical_entropy_heat_W"] = released.reshape_as(flux)
         # Released scalar work becomes nonnegative face heat (H,), W. Split
         # it equally between endpoint energy budgets; divide by each endpoint's
         # dE/d(entropy_content) so entropy_source (N,) has Pa J/(kg K s).
@@ -196,6 +229,8 @@ class BoundedGibbs:
         gibbs_force = -self._pullback(s, gibbs_work, dp_edge) / velocity_metric
         limiter_force = -self._pullback(s, mechanical_b, dp_edge) / velocity_metric
         wind_rhs = (base_u + gibbs_force) + limiter_force
+        if self.vertical_entropy == "upwind":
+            wind_rhs = wind_rhs - self._pullback(s, entropy_b, dp_edge) / velocity_metric
         entropy_rhs = (
             divergence(i, j, F * face_entropy, mass.numel()).reshape_as(specific_entropy) / area
             + entropy_source.reshape_as(specific_entropy)

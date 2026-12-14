@@ -150,12 +150,16 @@ class AM2Adapter:
         radiation_id=None,
         hprime=0.0,
         energy_mode="conservative",
+        column_remap="minimum_norm",
     ):
         self.model = model
         self.logger = logging.getLogger(__name__)
         if energy_mode != "conservative":
             raise ValueError("energy_mode must be conservative")
         self.energy_mode = energy_mode
+        if column_remap not in ("minimum_norm", "smooth"):
+            raise ValueError("column_remap must be minimum_norm or smooth")
+        self.column_remap = column_remap
         ref = model.mesh.cell_area
         from workflows.coupled.device import validate_precision
         validate_precision(ref.device, ref.dtype)
@@ -201,6 +205,10 @@ class AM2Adapter:
         )
         if model.transport.vertical_momentum != "centered":
             config["vertical_momentum"] = model.transport.vertical_momentum
+        if model.transport.vertical_entropy != "centered":
+            config["vertical_entropy"] = model.transport.vertical_entropy
+        if column_remap != "minimum_norm":
+            config["column_remap"] = column_remap
         digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode())
         for field in (
             model.mesh.cell_xyz,
@@ -324,7 +332,9 @@ class AM2Adapter:
         water, correction = self._fund_interface_vapor(s.water_content, interface_pressure_mass(dp))
         if correction is None:
             return state, None
-        end, energy = transfer_energy(self, s, replace(s, water_content=water), torch.zeros_like(dp))
+        # Restart repair is independent of the optional physics-call smoother.
+        end, energy = transfer_energy(self, s, replace(s, water_content=water), torch.zeros_like(dp),
+                                      remap="minimum_norm")
         result = replace(state, atmosphere=end)
         self.check(result)
         correction["layer_energy_residual_J_m2"] = energy["layer_residual"]

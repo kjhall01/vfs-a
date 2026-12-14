@@ -158,6 +158,8 @@ class CampaignConfig:
     ice_ocean_drag: str = "midpoint"
     average_hours: float = 6
     atmosphere_vertical_momentum: str = "centered"
+    atmosphere_vertical_entropy: str = "centered"
+    column_remap: str = "minimum_norm"
     halo: int = DEFAULT_HALO_RINGS
     ice_stress_substeps: int = 0
 
@@ -275,6 +277,10 @@ class CampaignConfig:
             raise ValueError("unknown gm_energy_scheme")
         if self.atmosphere_vertical_momentum not in ("centered", "upwind"):
             raise ValueError("atmosphere_vertical_momentum must be centered or upwind")
+        if self.atmosphere_vertical_entropy not in ("centered", "upwind"):
+            raise ValueError("atmosphere_vertical_entropy must be centered or upwind")
+        if self.column_remap not in ("minimum_norm", "smooth"):
+            raise ValueError("column_remap must be minimum_norm or smooth")
         if self.atmosphere_dynamics_integrator not in ("ssprk3", "ssprk43"):
             raise ValueError("atmosphere_dynamics_integrator must be ssprk3 or ssprk43")
         if self.ocean_dynamics_integrator not in ("ssprk3", "ssprk43"):
@@ -597,6 +603,8 @@ def build(
         levels=config.atmosphere_levels,
         top_pressure_pa=config.atmosphere_top_pa,
         vertical_momentum=config.atmosphere_vertical_momentum,
+        vertical_entropy=config.atmosphere_vertical_entropy,
+        column_remap=config.column_remap,
         aquaplanet=True,
         radiation_data=radiation_data,
         radiation_step=config.radiation_dt,
@@ -1167,6 +1175,10 @@ def main(argv=None):
     resume.add_argument("--restart", action="store_true", help="continue the latest checkpoint in the existing run directory")
     parser.add_argument("--atmosphere-vertical-momentum", choices=("centered", "upwind"),
                         help="Vertical flux of horizontal wind at all atmospheric interfaces (overrides config)")
+    parser.add_argument("--atmosphere-vertical-entropy", choices=("centered", "upwind"),
+                        help="Vertical transport of atmospheric entropy at the limited composition")
+    parser.add_argument("--column-remap", choices=("minimum_norm", "smooth"),
+                        help="Interface temperature reconstruction at fixed PyAM21 layer energy")
     parser.add_argument("--ocean-ct-limiter", choices=("ordinary_fct", "donor_entropy"),
                         help="Shelf ocean temperature flux limiter (overrides YAML)")
     parser.add_argument("--average-hours", type=float, help="surface time-mean interval in hours (default 6, 0 disables means)")
@@ -1243,7 +1255,8 @@ def main(argv=None):
     if args.preflight and args.energy_trace:
         parser.error("--energy-trace does not support --preflight")
     override_keys = ("device", "dtype", "threads", "compile", "resident_coupled", "coupled_workers", "halo", "ice_stress_substeps", "resident_atmosphere", "continuity_halo", "fixed_mesh_transport", "overlap_dynamics", "average_hours",
-                     "atmosphere_vertical_momentum", "ocean_ct_limiter")
+                     "atmosphere_vertical_momentum", "atmosphere_vertical_entropy", "column_remap",
+                     "ocean_ct_limiter")
     overrides = {name: getattr(args, name) for name in override_keys if getattr(args, name) is not None}
     if args.config:
         settings = read_config(args.config)
@@ -1374,8 +1387,10 @@ def main(argv=None):
             config.ale_dt or config.physics_dt,
         )
         logger.info(
-            "Atmosphere dynamics integrator=%s (dt=%d s), vertical momentum=%s, ocean–ice integrator=%s (dt=%d s)",
+            "Atmosphere dynamics integrator=%s (dt=%d s), vertical momentum=%s, vertical entropy=%s, "
+            "column remap=%s, ocean–ice integrator=%s (dt=%d s)",
             config.atmosphere_dynamics_integrator, config.atmosphere_dt, config.atmosphere_vertical_momentum,
+            config.atmosphere_vertical_entropy, config.column_remap,
             config.ocean_dynamics_integrator, config.ocean_dt,
         )
         logger.info(

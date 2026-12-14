@@ -61,10 +61,11 @@ def nml():
     )
 
 
-def initial(model, *, radiation=None, cloudy=False):
+def initial(model, *, radiation=None, cloudy=False, column_remap="minimum_norm"):
     adapter = AM2Adapter(
         model,
         nml(),
+        column_remap=column_remap,
         radiation=radiation,
         radiation_id=(
             None if radiation is None else "synthetic-prescribed-radiation-test-v1"
@@ -631,8 +632,9 @@ def energy_close(adapter, state, end, report):
 @pytest.mark.parametrize(
     "kind", ["heat", "evaporation", "dew", "rain", "snow", "phase", "drag", "defect"]
 )
-def test_energy_transfer_and_independent_surface_ledger(model, kind):
-    adapter, state = initial(model, cloudy=True)
+@pytest.mark.parametrize("remap", ["minimum_norm", "smooth"])
+def test_energy_transfer_and_independent_surface_ledger(model, kind, remap):
+    adapter, state = initial(model, cloudy=True, column_remap=remap)
     if kind == "snow":
         water = state.atmosphere.water_content.clone()
         water[..., 2] = water[..., 1]
@@ -758,8 +760,9 @@ def test_explicit_water_boundary_and_potential_energy(model):
         )
 
 
-def test_energy_solve_derivative_at_zero_source_and_rejection(model):
-    adapter, state = initial(model)
+@pytest.mark.parametrize("remap", ["minimum_norm", "smooth"])
+def test_energy_solve_derivative_at_zero_source_and_rejection(model, remap):
+    adapter, state = initial(model, column_remap=remap)
     s = state.atmosphere
     target = torch.zeros(
         (model.mesh.nCells, model.column.n_levels), dtype=torch.float64
@@ -792,8 +795,9 @@ def test_nonzero_wind_zero_physics_and_legacy_restart_separation(model):
         AM2Adapter(model, nml(), energy_mode="legacy")
 
 
-def test_actual_energy_residual_is_upstream_not_mapping(model):
-    adapter, state = initial(model)
+@pytest.mark.parametrize("remap", ["minimum_norm", "smooth"])
+def test_actual_energy_residual_is_upstream_not_mapping(model, remap):
+    adapter, state = initial(model, column_remap=remap)
     for _ in range(5):
         end, report = adapter.apply(state, 60)
         energy_close(adapter, state, end, report)
@@ -1118,3 +1122,49 @@ def test_finite_positive_physics_layer_can_need_native_vapor_funding(model, capl
     caplog.clear()
     good, inactive = adapter.fund_restart_vapor(end)
     assert good is end and inactive is None and not caplog.records
+
+
+@torch.no_grad()
+def test_smooth_remap_reduces_alternation_at_unchanged_layer_enthalpies(model):
+    adapter, state = initial(model, cloudy=True, column_remap="smooth")
+    reference, _ = initial(model)
+    assert adapter.fingerprint != reference.fingerprint
+    with pytest.raises(ValueError, match="column_remap"):
+        initial(model, column_remap="invalid")
+    s = state.atmosphere
+    p = s.column.interface_pressure(s.ps)
+    # Alternate with opposite phase in neighboring columns and different strengths.
+    k = torch.arange(p.shape[1], device=p.device)
+    t = 250. * (p / 1.e5)**0.06 + torch.linspace(-45., 45., p.shape[0])[:, None] * (-1.)**k
+    s = model.state_from_fields(temperature=t, surface_pressure=s.ps,
+                                normal_wind=2., vapor=.002, liquid=.001)
+    old = s.entropy_content.clone()
+    target = torch.zeros_like(p.diff())
+    end, report = transfer_energy(adapter, s, s, target)
+    assert torch.equal(old, s.entropy_content)
+    assert (report["curvature_after"] < report["curvature_before"]).all()
+    after = model.physical_fields(end)["temperature"]
+    assert (after.diff().square().sum(1) < t.diff().square().sum(1)).all()
+    for name in ("ps", "water_content", "u_e"):
+        assert torch.equal(getattr(end, name), getattr(s, name))
+    before_col = adapter.mapping.columns(s, state.cloud_fraction)[0]
+    after_col = adapter.mapping.columns(end, state.cloud_fraction)[0]
+    torch.testing.assert_close(after_col["T"], before_col["T"], rtol=5e-14, atol=0)
+    torch.testing.assert_close(layer_energy(adapter, end), layer_energy(adapter, s),
+                               rtol=0, atol=2e-5)
+    torch.testing.assert_close(report["smoothing_log_increment"], (after / t).log())
+    # A tangent move alone is insufficient. Require convergence of the projection too.
+    with pytest.raises(FloatingPointError, match="converge"):
+        transfer_energy(adapter, s, s, target, max_iterations=0)
+    assert torch.equal(s.entropy_content, old)
+
+
+@torch.no_grad()
+def test_smooth_remap_preserves_affine_log_pressure_profile(model):
+    adapter, state = initial(model, column_remap="smooth")
+    p = model.interface_pressure(100000.)
+    t = 300. * (p / 100000.)**0.15
+    s = model.state_from_fields(temperature=t, surface_pressure=100000.,
+                                normal_wind=0., vapor=.001)
+    end, _ = transfer_energy(adapter, s, s, torch.zeros_like(p.diff()))
+    torch.testing.assert_close(model.physical_fields(end)["temperature"], t, rtol=2e-14, atol=0)

@@ -49,6 +49,38 @@ Inside each `evaluate`, in execution order:
    tendencies with limited-flux divergence plus entropy heating. The water RHS
    describes transfer, but the Euler water update still uses the ledger directly.
 
+## Vertical entropy option
+
+With `vertical_entropy="upwind"`, the horizontal Gibbs flux and the
+authoritative bounded species amounts stay unchanged at a given stage.
+The signed CP carrier on each vertical link is `F = area * omega` in Pa m²/s.
+Write `eta` for the face mean of the three composition derivatives, `q`
+for water fractions and `s` for specific entropy. The donor is the upper
+interface for positive F and the lower one for negative F. The new trace is
+
+```text
+s_face = s_donor + eta · (q_limited - q_donor)
+```
+
+The existing limiter already added `eta · (q_limited - q_center)`. The
+extra trace is therefore `-sign(F) * (jump(s) - eta · jump(q)) / 2`, with
+lower minus upper jumps. It vanishes at zero flow and reduces to ordinary
+donor-cell transport at uniform composition. Under an entropy datum shift
+`s -> s + a · q` the derivative shifts by `a`, so the extra trace is invariant.
+
+For `G = (dH/dS) / area` and extra trace `ds`, the power added to the
+Hamiltonian by the flux change is `P = F * jump(G) * ds`. It can have either
+sign. For positive P, apply the negative carrier transpose to `jump(G) * ds`
+and divide by the wind metric. For negative P, return `-P/2` to each endpoint
+via its own entropy derivative. These terms close the tendency work, including
+the lid reservoir. The finite Runge–Kutta update still has truncation error.
+Check timestep sensitivity, especially at flow reversals.
+
+The stage report adds `vertical_entropy_work_W` and `vertical_entropy_heat_W`
+on (cell, layer) links. The latter is included in `heat` and `entropy_source`.
+The `limiter_work`, `limiter_force` and `delta_s` entries retain their original
+species-limiter meaning. `face_entropy` is the actual transported trace.
+
 ## Inside the centered moist base
 
 The bounded wrapper calls into `moist_conservative.py` for its base RHS and

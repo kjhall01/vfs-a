@@ -63,6 +63,8 @@ def example(
     levels=24,
     top_pressure_pa=1000.0,
     vertical_momentum="centered",
+    vertical_entropy="centered",
+    column_remap="minimum_norm",
     aquaplanet=False,
     energy_mode="conservative",
     radiation_data=None,
@@ -121,7 +123,7 @@ def example(
         surface_height_m = surface_height_m(mesh)
     phi_s = 0.0 if surface_height_m is None else GRAV * torch.as_tensor(surface_height_m, dtype=torch.float64)
     column = CharneyPhillipsColumn(levels, A, B, phi_s=phi_s, phi_full_mode="direct_u_gl2_adjoint")
-    stepper = BoundedSSPRK3(vertical_momentum=vertical_momentum)
+    stepper = BoundedSSPRK3(vertical_momentum=vertical_momentum, vertical_entropy=vertical_entropy)
     model = MoistAtmosphere(mesh, column, stepper=stepper).to(dtype=torch.float64)
     # Explicit workflow configuration BEFORE any prognostic state exists. The
     # native dynamics and every mass/energy diagnostic use this same parameter.
@@ -153,6 +155,7 @@ def example(
         model,
         nml,
         energy_mode=energy_mode,
+        column_remap=column_remap,
         start=start,
         radiation=None if rad is None else rad.driver,
         radiation_id=None if rad is None else rad.identity,

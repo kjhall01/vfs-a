@@ -26,6 +26,19 @@ heat release. `model.transport.step_with_info` exposes its detailed ledgers.
 bounded Euler update. The timestep-dependent transport tendency alone also does
 not replace installing the authoritative integrated water amounts.
 
+The two vertical donor options are independent and default to `"centered"`.
+For an experiment with both, construct a fresh stepper.
+
+```python
+stepper = BoundedSSPRK3(vertical_momentum="upwind", vertical_entropy="upwind")
+model = MoistAtmosphere(mesh, column, stepper=stepper)
+```
+
+The entropy option acts on the vertical links between adjacent CP interfaces.
+It retains the species limiter and pairs thermal work with heat and wind.
+See [the vertical entropy work budget](BOUNDED_MOIST_READING_GUIDE.md#vertical-entropy-option)
+and [coupled experiments](../workflows/coupled/CAMPAIGN.md#vertical-entropy-and-column-reconstruction).
+
 ## Geometry, movement and checkpoints
 
 Move the model with `.to(dtype=..., device=...)` before state initialization.
