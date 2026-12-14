@@ -156,6 +156,38 @@ been established as entropy-stable, optimal for cloud physics, or accurate on lo
 climate trajectories. Selected smooth derivative checks include a zero-valued
 source, for which two Newton maps retain the constraint's implicit derivative.
 
+### Smooth interface reconstruction
+
+`column_remap="smooth"` first solves the same layer targets as
+`"minimum_norm"`. One additional degree of freedom is available in each
+column because there are L+1 interfaces. Write `y = log(T)` and
+`z = log(p)` at interfaces. For each interior interface define `C(y)` as
+the departure of y from the straight line through its two neighbors in z.
+This measures alternating structure while leaving a power-law temperature
+profile alone, including on an uneven pressure grid.
+
+For the two entries of Jacobian row k above, form the alternating direction
+`n[k+1] = -J[k,k] * n[k] / J[k,k+1]`. Its largest absolute entry is scaled
+to one. The trial displacement is `alpha * n`, where
+`alpha = -dot(C(y), C(n)) / dot(C(n), C(n))` minimizes squared curvature
+along this tangent. Limit the trial magnitude to 0.25 in log temperature.
+
+The tangent preserves enthalpy only to first order. Repeat the nonlinear
+energy solve against the original finite target, including the original
+mechanical and mass terms. Each column keeps the reprojected candidate only
+if the cost decreases. Both solves enforce the same per-layer tolerance and
+iteration limit. Failure rejects the update. A single-layer column has no
+interior curvature and uses the original solution.
+
+`report.energy_transfer` includes `curvature_before`, `curvature_after`
+(per-column sums of squared departures) and `smoothing_log_increment` when
+the smoother runs. The iteration count includes both solves. The forward
+thermal input is unchanged for equal layer enthalpies and compositions.
+Hydrostatic heights and later dynamics can still change. The method makes
+one projected improvement per physics update, without claiming a global
+optimum or conservation of the column entropy integral. Restart vapor
+repair retains the minimum-norm solve independently of this option.
+
 ## Scope and next interface
 
 CPU float64 tests and short radiation-free integrations qualify the transfer and

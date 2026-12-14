@@ -66,7 +66,7 @@ def recover_inputs(args, saved):
         args.smoke_no_radiation = True
 
 
-def check_grid(path, current, clock, *, component=None):
+def check_grid(path, current, clock, *, component=None, regenerated_metrics=False):
     """Compare the discretization carried by the state, independently of source or input path."""
     with xr.open_dataset(path, decode_times=False, mask_and_scale=False) as saved:
         formats = {"coupled_restart_v1"}
@@ -101,7 +101,7 @@ def check_grid(path, current, clock, *, component=None):
                 tol = 16 * max(np.finfo(left.dtype).eps, np.finfo(right.dtype).eps)
                 # Rebuilding Voronoi metrics from identical generators on different
                 # platforms accumulates roundoff. Ordering and orientation remain exact.
-                if component and name in ("cell_area", "edge_xyz"):
+                if (component or regenerated_metrics) and name in ("cell_area", "edge_xyz"):
                     tol = max(tol, 2e-12)
                 equal = np.allclose(left, right, atol=tol, rtol=tol)
             else:
@@ -194,5 +194,9 @@ def check_state_layout(saved, fresh):
             compare(saved.get(key), fresh[key], key)
         elif key in saved:
             raise ValueError(f"unexpected restart state: {key}")
+    if "tke_energy" in saved["air"] and "tke_energy" not in fresh["air"]:
+        raise ValueError("cannot discard atmospheric TKE on restart, select --atmosphere-turbulence tke")
+    if "tke_energy" in fresh["air"]:
+        compare(saved["air"].get("tke_energy"), fresh["air"]["tke_energy"], "air.tke_energy")
     for key in ("atmosphere", "cloud_fraction", "surface", "memory"):
         compare(saved["air"].get(key), fresh["air"][key], f"air.{key}")

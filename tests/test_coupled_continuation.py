@@ -20,16 +20,23 @@ def test_restart_selects_and_retains_full_column_upwind(source, config, tmp_path
     path, run = tmp_path / "config.yaml", tmp_path / "run"
     settings = asdict(config)
     settings.pop("atmosphere_vertical_momentum")  # YAML created before the option existed.
+    settings.pop("atmosphere_vertical_entropy")
+    settings.pop("column_remap")
     path.write_text(yaml.safe_dump(settings))
     assert c.main(["--config", str(path), "--source", str(source), "--output", str(run),
                    "--smoke-no-radiation", "--stop-after-days", str(60 / c.DAY)]) == 0
-    assert json.loads((run / "configuration.json").read_text())["atmosphere_vertical_momentum"] == "centered"
+    defaults = json.loads((run / "configuration.json").read_text())
+    assert defaults["atmosphere_vertical_momentum"] == defaults["atmosphere_vertical_entropy"] == "centered"
+    assert defaults["column_remap"] == "minimum_norm"
     # Explicit CLI beats the old YAML, then plain --restart retains the new setting.
     assert c.main(["--restart", "--output", str(run), "--config", str(path),
-                   "--atmosphere-vertical-momentum", "upwind", "--stop-after-days", str(120 / c.DAY)]) == 0
+                   "--atmosphere-vertical-momentum", "upwind", "--atmosphere-vertical-entropy", "upwind",
+                   "--column-remap", "smooth", "--stop-after-days", str(120 / c.DAY)]) == 0
     assert c.main(["--restart", "--output", str(run), "--stop-after-days", str(180 / c.DAY)]) == 0
     saved = json.loads((run / "configuration.json").read_text())
     assert saved["atmosphere_vertical_momentum"] == "upwind"
+    assert saved["atmosphere_vertical_entropy"] == "upwind"
+    assert saved["column_remap"] == "smooth"
     assert c.read_checkpoint(run / "restarts/restart_00000180.nc")["air"]["time_seconds"] == 180
 
 

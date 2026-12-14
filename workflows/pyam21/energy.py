@@ -230,7 +230,79 @@ def layer_energy(adapter, state):
     return p.diff() / d.kernel.gravity * (h + ke + phi[..., None])
 
 
-def transfer_energy(adapter, before, provisional, target, *, max_iterations=12):
+def _curvature(log_t, weight):
+    """Departure from the chord through the two neighbors in log pressure."""
+    return log_t[:, 1:-1] - torch.lerp(log_t[:, :-2], log_t[:, 2:], weight)
+
+
+def _smooth_step(log_t, weight, left, right):
+    """Minimize squared curvature along the layer Jacobian's one null vector.
+
+    Each row gives n[k+1] = -left[k] / right[k] * n[k]. Accumulate
+    magnitudes in log space and normalize before exponentiating.
+    """
+    log_ratio = left.log() - right.log()
+    log_mag = torch.cat((torch.zeros_like(log_t[:, :1]), log_ratio.cumsum(1)), 1)
+    sign = 1 - 2 * (torch.arange(log_t.shape[1], device=log_t.device) % 2)
+    null = (log_mag - log_mag.amax(1, keepdim=True)).exp() * sign
+    bend = _curvature(log_t, weight)
+    direction = _curvature(null, weight)
+    alpha = -(bend * direction).sum(1, keepdim=True) / direction.square().sum(1, keepdim=True)
+    # Limit the trial distance, then restore the exact nonlinear constraints.
+    return null * alpha.clamp(-0.25, 0.25)
+
+
+def transfer_energy(adapter, before, provisional, target, *, max_iterations=12, remap=None):
+    """Enforce the same finite layer budgets for either interface reconstruction."""
+    mode = adapter.column_remap if remap is None else remap
+    if mode not in ("minimum_norm", "smooth"):
+        raise ValueError("column_remap must be minimum_norm or smooth")
+    end, report = _solve_energy(adapter, before, provisional, target, max_iterations=max_iterations)
+    if mode == "minimum_norm" or target.shape[1] < 2:
+        return end, report
+
+    th = adapter.model.dynamics.thermodynamics
+    p = end.column.interface_pressure(end.ps)
+    spacing = p.log().diff(dim=1)
+    weight = spacing[:, :-1] / (spacing[:, :-1] + spacing[:, 1:])
+    mass = interface_pressure_mass(p.diff())
+    q = end.water_content / mass[..., None]
+    mix = torch.cat((1 - q.sum(-1, keepdim=True), q), -1)
+    cp = th.heat_capacity_p(mix)
+    capacity = mass * cp
+    log_t = th.temperature_from_entropy(end.entropy_content / mass, p, mix).log()
+    quad = reconstruct_moist_cp(p, end.entropy_content, end.water_content, th)
+    left, right = _enthalpy_jacobian(cp, quad["temperature"], p.diff() / adapter.model.dynamics.kernel.gravity)
+    step = _smooth_step(log_t, weight, left, right)
+    trial = replace(end, entropy_content=end.entropy_content + capacity * step)
+    # The tangent move is only first-order neutral. Re-solve against the
+    # ORIGINAL target, including changes of pressure, water and wind.
+    trial, correction = _solve_energy(adapter, before, trial, target, max_iterations=max_iterations)
+    change = (trial.entropy_content - end.entropy_content) / capacity
+    old_cost = _curvature(log_t, weight).square().sum(1, keepdim=True)
+    new_cost = _curvature(log_t + change, weight).square().sum(1, keepdim=True)
+    improve = new_cost < old_cost
+    entropy = torch.where(improve, trial.entropy_content, end.entropy_content)
+    report.update(
+        iterations=report["iterations"] + correction["iterations"],
+        layer_residual=torch.where(improve, correction["layer_residual"], report["layer_residual"]),
+        entropy_increment=entropy - provisional.entropy_content,
+        log_temperature_increment=(entropy - provisional.entropy_content) / capacity,
+        smoothing_log_increment=(entropy - end.entropy_content) / capacity,
+        curvature_before=old_cost,
+        curvature_after=torch.where(improve, new_cost, old_cost),
+    )
+    return replace(end, entropy_content=entropy), report
+
+
+def _enthalpy_jacobian(cp, T, layer_mass):
+    x = T.new_tensor([0.5 - 0.5 / 3**0.5, 0.5 + 0.5 / 3**0.5])
+    left = layer_mass * cp[:, :-1] * (T * (1 - x)).mean(-1)
+    right = layer_mass * cp[:, 1:] * (T * x).mean(-1)
+    return left, right
+
+
+def _solve_energy(adapter, before, provisional, target, *, max_iterations):
     """Invert each layer's enthalpy constraint on the native CP entropy grid.
 
     The L constraints have L+1 CP log-temperature unknowns. Each Newton step
@@ -259,7 +331,6 @@ def transfer_energy(adapter, before, provisional, target, *, max_iterations=12):
         dp * ke1 - p0.diff() * ke0 + (dp - p0.diff()) * phi[..., None]
     ) / d.kernel.gravity
     desired = target - mechanical
-    x = p.new_tensor([0.5 - 0.5 / 3**0.5, 0.5 + 0.5 / 3**0.5])
     entropy = provisional.entropy_content
     initial_entropy = entropy
     scale = (p0.diff() / d.kernel.gravity * (cp0 * old["temperature"]).mean(-1)).abs()
@@ -301,8 +372,7 @@ def transfer_energy(adapter, before, provisional, target, *, max_iterations=12):
         if iteration == max_iterations:
             break
         # d H_layer / d log(T_CP), with pressure and composition fixed.
-        left = dp / d.kernel.gravity * cp[:, :-1] * (T * (1 - x)).mean(-1)
-        right = dp / d.kernel.gravity * cp[:, 1:] * (T * x).mean(-1)
+        left, right = _enthalpy_jacobian(cp, T, dp / d.kernel.gravity)
         length = dp.shape[1]
         J = (
             torch.diag_embed(left)

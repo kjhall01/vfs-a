@@ -26,6 +26,7 @@ class PhysicsState:
     surface: dict  # roughness, albedos, prescribed SST
     radiation: dict  # cached radiation fields and integer alarms
     time_seconds: int  # elapsed since the adapter's explicit start date
+    tke_energy: torch.Tensor | None = None  # J/m² on native CP control volumes
 
 
 @dataclass(frozen=True)
@@ -43,3 +44,4 @@ class PhysicsReport:
     energy_transfer: dict | None = None  # layer constraints and nonlinear solve report
     vapor_correction: dict | None = None  # sparse phase-transfer ledger and raw operands
     interface_vapor_correction: dict | None = None  # native CP recipient and donor amounts
+    turbulence: dict | None = None  # subsequent native mixing, separate from AM2 transfer

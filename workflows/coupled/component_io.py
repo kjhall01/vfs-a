@@ -49,7 +49,10 @@ def write_component_fields(directory, relative_path, ds):
 
 def selected_state(payload, component):
     if component == "atmos":
-        return {"air": {key: payload["air"][key] for key in ("atmosphere", "cloud_fraction")}}
+        keys = ("atmosphere", "cloud_fraction")
+        if "tke_energy" in payload["air"]:
+            keys += ("tke_energy",)
+        return {"air": {key: payload["air"][key] for key in keys}}
     keys = OCEAN_KEYS if component == "ocean" else ("land",)
     return {key: payload[key] for key in keys}
 
@@ -82,7 +85,8 @@ def atmosphere_from_snapshot(ds, adapter, air):
         temperature=field("air_temperature", interface), surface_pressure=field("surface_pressure", ("cell",))[:, None],
         normal_wind=field("air_normal_wind", ("edge", "air_level")), vapor=field("air_vapor", interface),
         liquid=field("air_liquid", interface), ice=field("air_ice", interface))
-    new = replace(air, atmosphere=state, cloud_fraction=field("cloud_fraction", interface))
+    k = field("air_tke_energy", interface) if "air_tke_energy" in ds else air.tke_energy
+    new = replace(air, atmosphere=state, cloud_fraction=field("cloud_fraction", interface), tke_energy=k)
     return selected_state({"air": adapter.pack(new)}, "atmos")
 
 

@@ -24,15 +24,18 @@ def _check(stepper, dynamics):
 
 @dataclass(frozen=True, eq=False)
 class BoundedSSPRK3:
-    """Bounded moist SSPRK3 with centered or donor-cell vertical momentum flux."""
+    """Bounded moist SSPRK3 with independent vertical momentum and entropy fluxes."""
 
     vertical_momentum: str = field(default="centered", kw_only=True)
+    vertical_entropy: str = field(default="centered", kw_only=True)
 
     _dynamics: object = field(default=None, init=False, repr=False)
     _implementation: object = field(default=None, init=False, repr=False)
 
     def _bind(self, dynamics):
-        _bind_once(self, dynamics, BoundedGibbs(dynamics, vertical_momentum=self.vertical_momentum))
+        _bind_once(self, dynamics, BoundedGibbs(
+            dynamics, vertical_momentum=self.vertical_momentum, vertical_entropy=self.vertical_entropy,
+        ))
 
     @property
     def transport(self):

@@ -51,6 +51,62 @@ the Hamiltonian energy gradient. The additional tendency conserves total energy
 and produces entropy. The explicit RK update retains a finite-timestep energy
 residual.
 
+## Atmospheric turbulence
+
+The default `--atmosphere-turbulence am2` retains the existing configuration.
+The optional [native prognostic TKE closure](../../docs/ATMOSPHERE_TKE.md)
+replaces local stable mixing and accounts for its own energy. Use
+`--atmosphere-turbulence tke` with float64 and a full mesh.
+The separate `--atmosphere-vertical-entropy local_upwind` option tapers
+the donor correction to balance work at each pair without wind forcing.
+Either option can be used independently.
+
+## Vertical entropy and column reconstruction
+
+Two independent experimental options control the atmospheric thermal profile.
+Older settings and shipped presets retain centered entropy transport and the
+minimum-norm reconstruction. Both atmospheric RK integrators and the CPU
+worker paths use the selected options.
+
+| Experiment | `atmosphere_vertical_entropy` | `column_remap` |
+| --- | --- | --- |
+| Control | `centered` | `minimum_norm` |
+| Entropy transport only | `upwind` | `minimum_norm` |
+| Reconstruction only | `centered` | `smooth` |
+| Both | `upwind` | `smooth` |
+
+The [upwind trace](../../docs/BOUNDED_MOIST_READING_GUIDE.md#vertical-entropy-option)
+uses the same signed carrier as the CP species ledger. It accounts for
+composition, returns released power as heat and balances positive work
+through the wind. The [smooth reconstruction](../pyam21/ENERGY.md#smooth-interface-reconstruction)
+reduces curvature in log temperature versus log pressure while retaining
+the individual layer enthalpies. The forward readout still uses two Gauss
+points per layer. A zero-heating physics call can smooth an existing
+oscillation. Loading a checkpoint alone does not run this smoother.
+
+To branch a radiating Earth campaign from an existing NetCDF file, supply
+the original inputs and a configuration whose horizon extends past the
+checkpoint. Choose a new output directory per experiment. This example
+holds vertical momentum upwinding on.
+
+```bash
+python workflows/coupled/campaign.py \
+  --source "$PYAM21" --radiation-data "$SEA_ESF" \
+  --mesh "$MESH" --geography "$GEOGRAPHY" \
+  --config "$RUN_DIR/configuration.json" --resume "$CHECKPOINT" \
+  --output "$NEW_DIR" --atmosphere-vertical-momentum upwind \
+  --atmosphere-vertical-entropy upwind --column-remap smooth
+```
+
+CLI options override the corresponding YAML or JSON entries. A later plain
+`--restart` reuses the saved choices. Keep all other settings fixed across
+comparisons. For a short radiation-off check replace `--radiation-data` and
+its argument with `--smoke-no-radiation` and set `--stop-after-days` to an
+absolute model day within one day of the checkpoint. On a radiating
+continuation compare refreshed fluxes after the inherited cache expires.
+Difference accumulated budgets from the restart time and check the
+finite-step energy residual at a smaller atmospheric timestep.
+
 ## Install and preflight
 
 From the repository root, using the same Python environment for every command:

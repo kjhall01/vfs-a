@@ -844,8 +844,10 @@ def test_continuity_halo_campaign_build(source, config):
 
 
 @pytest.mark.parametrize("method", ["ssprk3", "ssprk43"])
-def test_resident_atmosphere_campaign(source, config, method):
-    cfg = replace(config, threads=2, resident_atmosphere=True, atmosphere_dynamics_integrator=method)
+@pytest.mark.parametrize("entropy,remap", [("centered", "minimum_norm"), ("upwind", "smooth")])
+def test_resident_atmosphere_campaign(source, config, method, entropy, remap):
+    cfg = replace(config, threads=2, resident_atmosphere=True, atmosphere_dynamics_integrator=method,
+                  atmosphere_vertical_entropy=entropy, column_remap=remap)
     adapter, air, receiver, sea = c.build(cfg, source, None, smoke_no_radiation=True)
     pool = adapter.resident_atmosphere
     try:
@@ -857,3 +859,27 @@ def test_resident_atmosphere_campaign(source, config, method):
                   c.pack(adapter, ref, receiver, water, "test", {}))
     finally:
         pool.close()
+
+
+@pytest.mark.parametrize("entropy", ["centered", "upwind"])
+@pytest.mark.parametrize("remap", ["minimum_norm", "smooth"])
+@torch.no_grad()
+def test_entropy_and_column_options_are_independent(source, config, entropy, remap):
+    cfg = replace(config, atmosphere_vertical_momentum="upwind",
+                  atmosphere_vertical_entropy=entropy, column_remap=remap).validate()
+    with patch("workflows.pyam21.radiation.build_radiation", side_effect=synthetic):
+        adapter, air, receiver, sea = c.build(cfg, source, Path("synthetic"))
+    assert adapter.model.transport.vertical_entropy == entropy
+    assert adapter.column_remap == remap
+    assert adapter.configuration.get("vertical_entropy", "centered") == entropy
+    assert adapter.configuration.get("column_remap", "minimum_norm") == remap
+    end, water, diagnostics = c.advance(adapter, air, receiver, sea, cfg.physics_dt, cfg)
+    assert end.time_seconds == cfg.physics_dt
+    assert diagnostics["air_residual"] < 1.e-4
+    receiver.snow.check(water)
+
+
+@pytest.mark.parametrize("key", ["atmosphere_vertical_entropy", "column_remap"])
+def test_invalid_thermal_options(config, key):
+    with pytest.raises(ValueError, match=key):
+        replace(config, **{key: "invalid"}).validate()
