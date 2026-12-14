@@ -20,6 +20,14 @@ def advance_dynamics(adapter, state, dt, *, integrator="ssprk3"):
         raise ValueError("atmosphere dynamics integrator must be ssprk3 or ssprk43")
     adapter.check(state)
     resident = getattr(adapter, "resident_atmosphere", None)
+    if state.tke_energy is not None:
+        if resident is not None or getattr(adapter, "partition", None) is not None:
+            raise ValueError("atmospheric TKE transport needs the full mesh")
+        end, cloud, k = dynamics_fields(
+            model, state.atmosphere, state.cloud_fraction, dt, integrator, tke=state.tke_energy)
+        result = replace(state, atmosphere=end, cloud_fraction=cloud, tke_energy=k)
+        adapter.check(result)
+        return result
     if resident is None:
         end, cloud = dynamics_fields(model, state.atmosphere, state.cloud_fraction, dt, integrator)
     else:
@@ -29,7 +37,27 @@ def advance_dynamics(adapter, state, dt, *, integrator="ssprk3"):
     return result
 
 
-def dynamics_fields(model, initial, cloud, dt, integrator, *, exchange=None):
+def _advect_tke(energy, graph, dt):
+    """Donor transport of extensive joules using the exact CP stage carrier."""
+    m, i, j, flux = graph
+    m = m.flatten()
+    donor = torch.where(flux >= 0, i, j)
+    receiver = torch.where(flux >= 0, j, i)
+    amount = dt * flux.abs()
+    out = torch.zeros_like(m).index_add(0, donor, amount)
+    end_mass = m - out + torch.zeros_like(m).index_add(0, receiver, amount)
+    if (end_mass <= 0).any():
+        raise ValueError("nonpositive TKE transport mass")
+    count = max(1, math.ceil(float((out / torch.minimum(m, end_mass)).max()) / 0.9))
+    e = energy.flatten()
+    for n in range(count):
+        specific = e / (m + (n / count) * (end_mass - m))
+        incoming = (amount / count) * specific[donor]
+        e = (e - (out / count) * specific).index_add(0, receiver, incoming)
+    return e.reshape_as(energy)
+
+
+def dynamics_fields(model, initial, cloud, dt, integrator, *, exchange=None, tke=None):
     """Advance native atmospheric fields, optionally refreshing ghosts after each Euler map."""
     stage_dt = dt / 2 if integrator == "ssprk43" else dt
     area = model.mesh.cell_area[:, None]
@@ -37,7 +65,7 @@ def dynamics_fields(model, initial, cloud, dt, integrator, *, exchange=None):
     def mass(s):
         return area * interface_pressure_mass(s.column.interface_pressure(s.ps).diff())
 
-    def euler(s, cloud_amount):
+    def euler(s, cloud_amount, energy):
         end, info = model.transport.euler_with_info(
             s, stage_dt, include_carrier_graph=True
         )
@@ -62,22 +90,31 @@ def dynamics_fields(model, initial, cloud, dt, integrator, *, exchange=None):
         amount = amounts[:, 1].reshape_as(m)
         if exchange is not None:
             exchange(end, amount)
-        return end, amount
+        if energy is not None:
+            energy = _advect_tke(energy, info["carrier_graph"], stage_dt)
+        return end, amount, energy
+
+    def blend(a, e0, b, e1):
+        return None if e0 is None else a*e0 + b*e1
 
     C = mass(initial) * cloud
-    s1, c1 = euler(initial, C)
-    s1e, c1e = euler(s1, c1)
+    E = None if tke is None else tke * area
+    s1, c1, e1 = euler(initial, C, E)
+    s1e, c1e, e1e = euler(s1, c1, e1)
     if integrator == "ssprk43":
         # Three half Euler steps, a convex blend with the initial amounts,
         # then one final half Euler step completes the full dt.
-        third, c3 = euler(s1e, c1e)
+        third, c3, e3 = euler(s1e, c1e, e1e)
         middle = initial.combine(third, a=2 / 3, b=1 / 3)
-        end, cloud_amount = euler(middle, (2 / 3) * C + (1 / 3) * c3)
+        end, cloud_amount, energy = euler(middle, (2 / 3) * C + (1 / 3) * c3, blend(2/3, E, 1/3, e3))
     else:
         s2, c2 = initial.combine(s1e, a=0.75, b=0.25), 0.75 * C + 0.25 * c1e
-        s2e, c2e = euler(s2, c2)
+        s2e, c2e, e2e = euler(s2, c2, blend(0.75, E, 0.25, e1e))
         end = initial.combine(s2e, a=1 / 3, b=2 / 3)
         cloud_amount = (1 / 3) * C + (2 / 3) * c2e
+        energy = blend(1/3, E, 2/3, e2e)
+    if energy is not None:
+        return end, cloud_amount / mass(end), energy / area
     return end, cloud_amount / mass(end)
 
 

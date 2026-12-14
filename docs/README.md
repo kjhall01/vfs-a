@@ -17,6 +17,7 @@
 | Prescribed ocean freshwater and heat exchange | [Surface exchange](OCEAN_SURFACE_EXCHANGE.md) |
 | Ocean radiation and prescribed heating | [Surface heating](OCEAN_RADIATION.md) |
 | Ocean wind stress and bottom drag | [Boundary stress](OCEAN_BOUNDARY_STRESS.md) |
+| Experimental atmospheric turbulence | [Native TKE closure](ATMOSPHERE_TKE.md) |
 | Optional prognostic ocean turbulence | [TKE closure](OCEAN_TKE.md) |
 | Time integration in the standalone cores | [Timestep paths](CURRENT_PATHS.md) |
 | Atmospheric thermal relaxation and drag | [Held–Suarez forcing](HELD_SUAREZ.md) |

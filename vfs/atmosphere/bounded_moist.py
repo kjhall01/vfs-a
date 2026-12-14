@@ -56,8 +56,8 @@ class BoundedGibbs:
                  vertical_momentum="centered", vertical_entropy="centered"):
         if vertical_momentum not in ("centered", "upwind"):
             raise ValueError("vertical_momentum must be centered or upwind")
-        if vertical_entropy not in ("centered", "upwind"):
-            raise ValueError("vertical_entropy must be centered or upwind")
+        if vertical_entropy not in ("centered", "upwind", "local_upwind"):
+            raise ValueError("vertical_entropy must be centered, upwind or local_upwind")
         self.fixed_mesh_transport = None
         self.vertical_momentum = vertical_momentum
         self.vertical_entropy = vertical_entropy
@@ -194,20 +194,32 @@ class BoundedGibbs:
         work = F * work_per_carrier
         heat = (-work).clamp_min(0)
         mechanical_b = torch.where(work < 0, 0.0, work_per_carrier)
-        if self.vertical_entropy == "upwind":
-            # As with the limiter, pay positive scalar work by the exact
-            # carrier transpose. Return negative work locally as heat.
+        if self.vertical_entropy in ("upwind", "local_upwind"):
+            # Full donor pays positive work through the wind. The local
+            # variant tapers the donor correction to avoid this work.
             nh = mesh.nEdges * dm.shape[1]
             flux = F[nh:].reshape_as(transport["omega"])
             ds = self._upwind_entropy(
                 specific_entropy, water_fractions, eta[nh:].reshape(*flux.shape, 3), flux
             )
+            if self.vertical_entropy == "local_upwind":
+                # Permit only down-gradient exchange in the Hamiltonian
+                # temperature. Smoothly reach full strength at a 1/3 ratio
+                # of normalized jumps (heuristic CP alternating-mode scale).
+                cp = d.thermodynamics.heat_capacity_p(species_fractions)
+                G = energy_covector[:, 0].reshape_as(specific_entropy)
+                jump = -2 * ds * flux.sign()
+                ratio = (3 * (cp[:, 1:] + cp[:, :-1]) * G.diff()
+                         / (G[:, 1:] + G[:, :-1]) / torch.where(jump != 0, jump, 1.))
+                r = ratio.clamp(0., 1.)
+                ds = ds * (r.square() * (3 - 2*r))
             face_entropy = torch.cat((face_entropy[:nh], face_entropy[nh:] + ds.flatten()))
             b = covector_jump[nh:, 0] * ds.flatten()
             power = F[nh:] * b
             released = (-power).clamp_min(0)
             heat = torch.cat((heat[:nh], heat[nh:] + released))
-            entropy_b = torch.cat((F.new_zeros(nh), torch.where(power > 0, b, 0.0)))
+            if self.vertical_entropy == "upwind":
+                entropy_b = torch.cat((F.new_zeros(nh), torch.where(power > 0, b, 0.0)))
             info["vertical_entropy_work_W"] = power.reshape_as(flux)
             info["vertical_entropy_heat_W"] = released.reshape_as(flux)
         # Released scalar work becomes nonnegative face heat (H,), W. Split

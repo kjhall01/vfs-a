@@ -51,6 +51,16 @@ the Hamiltonian energy gradient. The additional tendency conserves total energy
 and produces entropy. The explicit RK update retains a finite-timestep energy
 residual.
 
+## Atmospheric turbulence
+
+The default `--atmosphere-turbulence am2` retains the existing configuration.
+The optional [native prognostic TKE closure](../../docs/ATMOSPHERE_TKE.md)
+replaces local stable mixing and accounts for its own energy. Use
+`--atmosphere-turbulence tke` with float64 and a full mesh.
+The separate `--atmosphere-vertical-entropy local_upwind` option tapers
+the donor correction to balance work at each pair without wind forcing.
+Either option can be used independently.
+
 ## Vertical entropy and column reconstruction
 
 Two independent experimental options control the atmospheric thermal profile.

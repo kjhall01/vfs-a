@@ -160,6 +160,7 @@ class CampaignConfig:
     atmosphere_vertical_momentum: str = "centered"
     atmosphere_vertical_entropy: str = "centered"
     column_remap: str = "minimum_norm"
+    atmosphere_turbulence: str = "am2"
     halo: int = DEFAULT_HALO_RINGS
     ice_stress_substeps: int = 0
 
@@ -277,8 +278,13 @@ class CampaignConfig:
             raise ValueError("unknown gm_energy_scheme")
         if self.atmosphere_vertical_momentum not in ("centered", "upwind"):
             raise ValueError("atmosphere_vertical_momentum must be centered or upwind")
-        if self.atmosphere_vertical_entropy not in ("centered", "upwind"):
-            raise ValueError("atmosphere_vertical_entropy must be centered or upwind")
+        if self.atmosphere_vertical_entropy not in ("centered", "upwind", "local_upwind"):
+            raise ValueError("atmosphere_vertical_entropy must be centered, upwind or local_upwind")
+        if self.atmosphere_turbulence not in ("am2", "tke"):
+            raise ValueError("atmosphere_turbulence must be am2 or tke")
+        if self.atmosphere_turbulence == "tke" and (
+                self.resident_atmosphere or self.resident_coupled or self.dtype != "float64"):
+            raise ValueError("atmospheric TKE requires full-mesh float64 execution")
         if self.column_remap not in ("minimum_norm", "smooth"):
             raise ValueError("column_remap must be minimum_norm or smooth")
         if self.atmosphere_dynamics_integrator not in ("ssprk3", "ssprk43"):
@@ -605,6 +611,7 @@ def build(
         vertical_momentum=config.atmosphere_vertical_momentum,
         vertical_entropy=config.atmosphere_vertical_entropy,
         column_remap=config.column_remap,
+        turbulence=config.atmosphere_turbulence,
         aquaplanet=True,
         radiation_data=radiation_data,
         radiation_step=config.radiation_dt,
@@ -865,9 +872,17 @@ def advance(adapter, air, receiver, sea, dt, config, *, trace=None, surface_amou
             ),
         )
     if trace is not None:
+        mixing = {}
+        if ar.turbulence is not None:
+            t = ar.turbulence
+            for key in ("shear", "buoyancy_work", "heat", "mixing_heat"):
+                mixing[f"air_tke_{key}_J_m2"] = float((A * t[key].sum(-1)).sum() / A.sum())
+            mixing["air_tke_limited_pairs"] = int(t["limited"].sum())
+            mixing["air_tke_residual_max_J_m2"] = float(t["tke_residual"].abs().max())
+            mixing["air_tke_heat_residual_max_J_m2"] = float(t["heat_residual"].abs().max())
         trace.observe("atmosphere_surface_exchange", adapter, evolved, receiver,
                       water, external=exchange_external, upstream=exchange_upstream,
-                      details={**vapor_report,
+                      details={**vapor_report, **mixing,
                                "surface_residual_max_J": float(sr.energy_residual[owned].abs().max()),
                                "air_residual_max_J": float(ar.energy_transfer["layer_residual"][owned].abs().max()),
                                "radiation_residual_max_W": float(
@@ -920,6 +935,8 @@ def inventories(adapter, air, receiver, sea):
     A = adapter.model.mesh.cell_area
     s = sea.coupled.ocean.ocean
     air_diag = adapter.model.diagnostics(air.atmosphere)
+    if air.tke_energy is not None:
+        air_diag["energy"] = air_diag["energy"] + (A[:, None] * air.tke_energy).sum()
     wet_area = A
     land_energy = land_water = 0.
     if sea.land is not None:
@@ -964,6 +981,8 @@ def diagnostics(adapter, air, receiver, sea, ledger, config=None):
     wet_layers = wet[:, None] & (s.h > 0)
     peak_speed, peak_edge, peak_level = wet_ocean_peak(receiver.H.model, s)
     return dict(
+        **({"atmosphere_tke_J_m2": float((A * air.tke_energy.sum(-1)).sum()/A.sum())}
+           if air.tke_energy is not None else {}),
         **land_diag,
         **entropy,
         seconds=air.time_seconds,
@@ -1009,6 +1028,8 @@ def energy_trace_measure(adapter, air, receiver, sea):
     inv = inventories(adapter, air, receiver, sea)
     A = adapter.model.mesh.cell_area.sum()
     atm = float(adapter.model.diagnostics(air.atmosphere)["energy"] / A)
+    if air.tke_energy is not None:
+        atm += float((adapter.model.mesh.cell_area * air.tke_energy.sum(-1)).sum()/A)
     ocean = float(receiver.H.model.total_energy(sea.coupled.ocean) / A)
     sea_total = float(receiver.snow.total_energy(sea) / A)
     if sea.land is not None:
@@ -1175,8 +1196,10 @@ def main(argv=None):
     resume.add_argument("--restart", action="store_true", help="continue the latest checkpoint in the existing run directory")
     parser.add_argument("--atmosphere-vertical-momentum", choices=("centered", "upwind"),
                         help="Vertical flux of horizontal wind at all atmospheric interfaces (overrides config)")
-    parser.add_argument("--atmosphere-vertical-entropy", choices=("centered", "upwind"),
+    parser.add_argument("--atmosphere-vertical-entropy", choices=("centered", "upwind", "local_upwind"),
                         help="Vertical transport of atmospheric entropy at the limited composition")
+    parser.add_argument("--atmosphere-turbulence", choices=("am2", "tke"),
+                        help="Use AM2 local mixing or the experimental prognostic native TKE closure")
     parser.add_argument("--column-remap", choices=("minimum_norm", "smooth"),
                         help="Interface temperature reconstruction at fixed PyAM21 layer energy")
     parser.add_argument("--ocean-ct-limiter", choices=("ordinary_fct", "donor_entropy"),
@@ -1255,7 +1278,7 @@ def main(argv=None):
     if args.preflight and args.energy_trace:
         parser.error("--energy-trace does not support --preflight")
     override_keys = ("device", "dtype", "threads", "compile", "resident_coupled", "coupled_workers", "halo", "ice_stress_substeps", "resident_atmosphere", "continuity_halo", "fixed_mesh_transport", "overlap_dynamics", "average_hours",
-                     "atmosphere_vertical_momentum", "atmosphere_vertical_entropy", "column_remap",
+                     "atmosphere_vertical_momentum", "atmosphere_vertical_entropy", "column_remap", "atmosphere_turbulence",
                      "ocean_ct_limiter")
     overrides = {name: getattr(args, name) for name in override_keys if getattr(args, name) is not None}
     if args.config:
@@ -1388,9 +1411,9 @@ def main(argv=None):
         )
         logger.info(
             "Atmosphere dynamics integrator=%s (dt=%d s), vertical momentum=%s, vertical entropy=%s, "
-            "column remap=%s, ocean–ice integrator=%s (dt=%d s)",
+            "column remap=%s, turbulence=%s, ocean–ice integrator=%s (dt=%d s)",
             config.atmosphere_dynamics_integrator, config.atmosphere_dt, config.atmosphere_vertical_momentum,
-            config.atmosphere_vertical_entropy, config.column_remap,
+            config.atmosphere_vertical_entropy, config.column_remap, config.atmosphere_turbulence,
             config.ocean_dynamics_integrator, config.ocean_dt,
         )
         logger.info(
@@ -1430,7 +1453,13 @@ def main(argv=None):
             payload = read_checkpoint(args.resume)
             dev_restart = args.resume.suffix == ".nc"
             if dev_restart:
-                check_grid(args.resume, grid_coordinates(adapter, air, receiver, sea), clock_attrs(adapter))
+                # A fork rebuilding directly from the checkpoint generators
+                # can have the same metric roundoff as a component IC.
+                check_grid(args.resume, grid_coordinates(adapter, air, receiver, sea), clock_attrs(adapter),
+                           regenerated_metrics=not args.restart and args.mesh == args.resume)
+                if air.tke_energy is not None and "tke_energy" not in payload["air"]:
+                    logger.info("Legacy atmosphere restart. Initializing native TKE with zero energy.")
+                    payload["air"]["tke_energy"] = torch.zeros_like(air.tke_energy)
                 check_state_layout(payload, pack(adapter, air, receiver, sea, identity, {}))
                 if args.smoke_no_radiation and not args.restart and payload["air"]["radiation"]:
                     logger.info("Explicit radiation-off replay: discarding the source restart radiation cache")

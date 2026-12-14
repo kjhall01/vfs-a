@@ -93,6 +93,7 @@ FIELDS = {
     "air_atmosphere_ps": (("cell", "singleton"), "Pa"),
     "air_atmosphere_entropy_content": (("cell", "air_interface"), "Pa J kg-1 K-1"),
     "air_atmosphere_water_content": (("cell", "air_interface", "water_species"), "Pa"),
+    "air_tke_energy": (("cell", "air_interface"), "J m-2"),
     "air_cloud_fraction": (("cell", "air_interface"), "1"),
     "ocean_u_e": (("edge", "ocean_level"), "m s-1"),
     "ocean_h": (("cell", "ocean_level"), "m"),
