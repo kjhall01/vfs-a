@@ -275,3 +275,37 @@ def test_config_fork_keeps_clock_radiation_and_ledger(config, source, tmp_path):
     final = c.read_checkpoint(new / "restarts/restart_00000180.nc")
     assert final["ledger"]["steps"] == 3
     assert "fork" not in json.loads((new / "configuration.json").read_text())
+
+
+def test_ocean_dynamic_convection_restart(source, config, tmp_path):
+    path, run = tmp_path / "config.yaml", tmp_path / "run"
+    legacy = asdict(config)
+    legacy.pop("ocean_dynamic_convection")
+    legacy.pop("ocean_convective_length_cap_m")
+    path.write_text(yaml.safe_dump(legacy))
+    observed = []
+    build = c.build
+
+    def capture(*args, **kwargs):
+        result = build(*args, **kwargs)
+        closure = result[2].H.model.closure
+        observed.append((closure.dynamic_convection, closure.convective_length_cap_m))
+        return result
+
+    def segment(seconds, *flags):
+        with patch.object(c, "build", capture):
+            assert c.main(["--output", str(run), "--stop-after-days", str(seconds / c.DAY), *flags]) == 0
+
+    segment(60, "--config", str(path), "--source", str(source), "--smoke-no-radiation")
+    segment(120, "--restart", "--ocean-dynamic-convection", "--ocean-convective-length-cap-m", "12.5")
+    segment(180, "--restart")
+    segment(240, "--restart", "--no-ocean-dynamic-convection")
+    assert observed == [(False, 20.), (True, 12.5), (True, 12.5), (False, 12.5)]
+
+
+def test_ocean_convection_config_validation(config):
+    with pytest.raises(ValueError, match="ocean_dynamic_convection"):
+        replace(config, ocean_dynamic_convection="false").validate()
+    for cap in [False, -2., 0., float("inf"), float("nan"), "20"]:
+        with pytest.raises(ValueError, match="ocean_convective_length_cap_m"):
+            replace(config, ocean_convective_length_cap_m=cap).validate()

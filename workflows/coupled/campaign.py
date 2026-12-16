@@ -164,6 +164,8 @@ class CampaignConfig:
     atmosphere_turbulence: str = "am2"
     halo: int = DEFAULT_HALO_RINGS
     ice_stress_substeps: int = 0
+    ocean_dynamic_convection: bool = False
+    ocean_convective_length_cap_m: float = 20.0
 
     def validate(self):
         validate_precision(self.device, self.dtype)
@@ -187,6 +189,7 @@ class CampaignConfig:
                 raise ValueError(f"{key} must be a positive integer")
         for key in (
             "gm_redi",
+            "ocean_dynamic_convection",
             "redi_positive_transport",
             "shelf_redi",
             "partial_cell_layers",
@@ -247,6 +250,9 @@ class CampaignConfig:
             raise ValueError("insufficient cells or levels")
         if type(self.lloyd_iterations) is not int or self.lloyd_iterations < 0:
             raise ValueError("lloyd_iterations must be a nonnegative integer")
+        cap = self.ocean_convective_length_cap_m
+        if type(cap) not in (int, float) or not math.isfinite(cap) or cap <= 0:
+            raise ValueError("ocean_convective_length_cap_m must be finite and positive")
         for key in (
             "atmosphere_top_pa",
             "ocean_depth_m",
@@ -665,6 +671,8 @@ def build(
         column,
         domain=domain,
         closure=RoquetMixing(config.mixing_length_m, substeps=config.mixing_substeps,
+                            dynamic_convection=config.ocean_dynamic_convection,
+                            convective_length_cap_m=config.ocean_convective_length_cap_m,
                             budget_rtol=mixing_budget_rtol(dtype)),
         backscatter=(
             EddyBackscatter(
@@ -1223,6 +1231,10 @@ def main(argv=None):
     parser.add_argument("--barotropic-dt", type=int, help="maximum fast substep in seconds for split_explicit")
     parser.add_argument("--ocean-ct-limiter", choices=("ordinary_fct", "donor_entropy"),
                         help="Shelf ocean temperature flux limiter (overrides YAML)")
+    parser.add_argument("--ocean-dynamic-convection", action=argparse.BooleanOptionalAction, default=None,
+                        help="Use a dynamic convective length for ocean scalar mixing")
+    parser.add_argument("--ocean-convective-length-cap-m", type=float,
+                        help="Maximum convective length in metres when enabled (default 20)")
     parser.add_argument("--average-hours", type=float, help="surface time-mean interval in hours (default 6, 0 disables means)")
     parser.add_argument("--device", help="cpu, cuda, cuda:N, or mps (overrides YAML)")
     parser.add_argument("--dtype", choices=("float32", "float64"), help="Floating-point precision; MPS requires float32 (overrides YAML)")
@@ -1305,7 +1317,8 @@ def main(argv=None):
         parser.error("--energy-trace does not support --preflight")
     override_keys = ("device", "dtype", "threads", "compile", "resident_coupled", "coupled_workers", "halo", "ice_stress_substeps", "resident_atmosphere", "continuity_halo", "fixed_mesh_transport", "overlap_dynamics", "average_hours",
                      "atmosphere_vertical_momentum", "atmosphere_vertical_entropy", "column_remap", "atmosphere_turbulence",
-                     "ocean_ct_limiter", "ocean_dynamics_integrator", "ocean_dt", "barotropic_dt")
+                     "ocean_ct_limiter", "ocean_dynamics_integrator", "ocean_dt", "barotropic_dt",
+                     "ocean_dynamic_convection", "ocean_convective_length_cap_m")
     overrides = {name: getattr(args, name) for name in override_keys if getattr(args, name) is not None}
     if not args.config:
         settings = (previous["configuration"] if args.restart else
@@ -1406,6 +1419,8 @@ def main(argv=None):
         adapter.logger = logger
         logger.info("Ice–ocean drag=%s, matched shelf momentum=%s",
                     config.ice_ocean_drag, config.matched_shelf_momentum)
+        logger.info("Ocean TKE mixing length=%g m, dynamic convection=%s, convective length cap=%g m",
+                    config.mixing_length_m, config.ocean_dynamic_convection, config.ocean_convective_length_cap_m)
         if config.shelf_redi:
             if config.partial_cell_layers:
                 ocean_state = sea.coupled.ocean.ocean

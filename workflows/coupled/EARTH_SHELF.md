@@ -27,6 +27,9 @@ initialization a 40 m column has a 10 m surface layer and 30 m of water below
 it. An 8 m column has one layer. The deepest columns have all 40. The count is
 fixed by bathymetry as layer thicknesses and sea level evolve.
 
+The [optional dynamic ocean convection scheme](CAMPAIGN.md#dynamic-ocean-convection)
+uses the wet layer thicknesses in each shelf column. It is off in the Earth presets.
+
 ### Experimental shelf momentum
 
 For a fresh Earth-shelf campaign, these configuration keys enable the

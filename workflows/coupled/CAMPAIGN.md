@@ -495,6 +495,57 @@ python -I workflows/coupled/campaign.py --source /path/to/PyAM21 \
 This is visibly labelled radiation-OFF and cannot run more than one model day.
 It is not the requested seasonal experiment.
 
+## Dynamic ocean convection
+
+The Roquet ocean uses the existing TKE closure by default. To add convective
+mixing to the scalar fluxes, set these campaign options in YAML.
+
+```yaml
+ocean_dynamic_convection: true
+ocean_convective_length_cap_m: 20.0
+```
+
+The cap defaults to 20 m. Supplying only the cap leaves convection off.
+For an existing run, stop the writer before continuing in place.
+
+```bash
+python -u workflows/coupled/campaign.py --restart --output "$RUN_DIR" \
+  --ocean-dynamic-convection --ocean-convective-length-cap-m 20
+```
+
+A plain `--restart` reuses the saved choices. Use
+`--no-ocean-dynamic-convection` to turn the option off. A new experiment can
+instead pass the flag with `--resume` and a fresh output directory. The scheme
+uses the current layer thicknesses, temperature and salinity. It adds no
+prognostic variables. The standalone equivalent is
+`RoquetMixing(2.0, dynamic_convection=True, convective_length_cap_m=20.0)`.
+
+At the start of each mixing substep, compare adjacent parcels at their shared
+face height using the configured Roquet equation of state. For centre spacing
+$\Delta z>0$ and lower minus upper density $\Delta\rho$, the signed stability
+is $N^2 = g\Delta\rho/(\rho_0\Delta z)$. Each run of wet faces with $N^2<0$
+forms one convecting region. Its boundaries are the surface, bed, or the first
+stable or neutral face in each direction. Let $u$ and $d$ be the distances
+up and down from a face to these boundaries, in metres.
+
+$$
+\ell_c = \min\left(\ell_{\max},\;0.4\,\frac{u d}{u+d}\right),\qquad
+K_c = C_\mu\ell_c^2\sqrt{\max(-N^2,0)},\qquad
+K_h = \sqrt{(K_m/\mathrm{Pr})^2+K_c^2}.
+$$
+
+The convective contribution vanishes outside these regions. A 100 m region
+has a peak length of 10 m at its midpoint. This geometric rule is experimental.
+Near-neutral faces can split a region as the column evolves.
+
+The implicit scalar solve proposes heat, salt and passive tracer fluxes with
+the combined diffusivity. The existing local TKE budget pays for the actual
+finite buoyancy work and can reduce the whole scalar flux. Only energy released
+by accepted mixing contributes buoyancy production. The velocity and TKE
+diffusion coefficients and dissipation retain their original dependence on
+`mixing_length_m`. Setting `mix_scalars=False` in the standalone closure
+disables both scalar contributions.
+
 ## Ocean process configuration and order
 
 The supplied YAML enables the existing research ocean process suite. Parameters
