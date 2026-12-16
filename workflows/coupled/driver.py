@@ -23,15 +23,9 @@ def exchange_step(
     adapter.check(atmosphere)
     partition = getattr(adapter, "partition", None)
     grid = getattr(receiver, "exchange_grid", None)
-    ocean = surface.coupled.ocean.ocean if grid is not None else None
-    if grid is None:
-        receiver.check_geometry(adapter, atmosphere, surface)
-    elif (partition or grid.air is not adapter.model.mesh or grid.surface is not ocean.mesh
-          or surface.land is not None or atmosphere.surface["land"].any()
-          or ocean.column.gravity != adapter.model.dynamics.kernel.gravity):
-        raise ValueError("exchange grid requires matching serial aquaplanet components and gravity")
+    receiver.check_geometry(adapter, atmosphere, surface)
     native = receiver.tiles(surface, ice_temperature)
-    tiles = OverlapTiles.gather(grid, native) if grid is not None else native
+    tiles = OverlapTiles.gather(grid, native) if grid is not None and not grid.identity else native
     if partition:
         partition.sync("cell", tiles.velocity)
     start = prepare_surface(atmosphere, tiles)
@@ -53,10 +47,13 @@ def exchange_step(
         candidate, exchange, surface_exchange, impulses = prepare_exchange(
             receiver, surface, native, tiles, exchange, out)
     out["exchange"] = exchange
-    if grid is not None:
-        out["exchange_budget"] = exchange_budget(adapter, grid, exchange, surface_exchange, impulses)
+    if grid is not None and surface.land is not None:
+        out["open_water_shortwave"] = surface_exchange.tile_shortwave[:, 0] * receiver.land_surface.wet
     air, report = adapter.apply_result(
         start, dt, columns, geometry, out, surf, mem, rad
     )
     water, surface_report = receiver.finish(surface, candidate, surface_exchange, impulses)
+    if grid is not None:
+        report.column_result["exchange_budget"] = exchange_budget(
+            adapter, grid, exchange, surface_exchange, surface_report)
     return air, water, exchange, report, surface_report

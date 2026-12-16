@@ -65,8 +65,12 @@ class SurfaceTiles:
 
 @dataclass(frozen=True)
 class OverlapTiles(SurfaceTiles):
-    """Open water and both ice categories per link, in the local air frame."""
+    """Per-link water or land and two ice categories, in the local air frame."""
     grid: ExchangeGrid
+    land: torch.Tensor | None = None
+    roughness: torch.Tensor | None = None
+    availability: torch.Tensor | None = None
+    supply: torch.Tensor | None = None
 
     @classmethod
     def gather(cls, grid, tiles):
@@ -76,8 +80,14 @@ class OverlapTiles(SurfaceTiles):
         # for the last few ulps of geometric quadrature in this hard bound.
         coverage = grid.surface_mean(torch.ones_like(grid.area))
         stock = tiles.frozen_mass / coverage[:, None]
+        boundary = {}
+        if hasattr(tiles, "land"):
+            # A dry cell can meet several atmospheric columns. Each may
+            # evaporate only its overlap share of the initial water store.
+            boundary = dict(land=tiles.land[j], roughness=tiles.roughness[j],
+                            availability=tiles.availability[j], supply=(tiles.supply / coverage)[j])
         return cls(tiles.fraction[j], tiles.temperature[j], grid.to_air(tiles.velocity[j]),
-                   tiles.albedo[j], grid, frozen_mass=stock[j])
+                   tiles.albedo[j], grid, frozen_mass=stock[j], **boundary)
 
     def validate(self, mesh):
         if mesh is not self.grid.air:

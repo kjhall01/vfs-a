@@ -65,25 +65,27 @@ def prepare_surface(state, tiles):
 def surface_layer(adapter, columns, geometry, surf, mem, tiles):
     p, m = adapter.physics, adapter.mapping
     T, u, v, R, ps = (columns[k] for k in ("T", "u", "v", "tracers", "ps"))
-    land = surf["land"]
-    q_air = R[:, -1, 0]
-    q_surface = q_air
-    if isinstance(tiles, ColumnTiles):
-        gradient = get_sat_vapor_pres().compute_qs(tiles.temperature[:, 0], ps) - q_air
-        # Land availability limits evaporation; dew uses the full gradient.
-        q_land = q_air + torch.where(gradient > 0, tiles.availability * gradient, gradient)
-        q_surface = torch.where(land, q_land, q_air)
     # Only the near-surface arguments are gathered. Full atmospheric columns,
     # the implicit bottom solve and the radiation cache stay on the air mesh.
     def at(x):
         return _at_tiles(tiles, x)
 
-    q_air, q_surface = at(q_air), at(q_surface)
+    q_air = at(R[:, -1, 0])
+    q_surface = q_air
+    land = at(surf["land"])
+    if getattr(tiles, "land", None) is not None:
+        land = tiles.land
+        gradient = get_sat_vapor_pres().compute_qs(tiles.temperature[:, 0], at(ps)) - q_air
+        # Land availability limits evaporation. Dew uses the full gradient.
+        q_land = q_air + torch.where(gradient > 0, tiles.availability * gradient, gradient)
+        q_surface = torch.where(land, q_land, q_air)
     bottom = (at(T[:, -1]), q_air, at(u[:, -1]), at(v[:, -1]), at(geometry["pfull"][:, -1]),
               at(geometry["zfull"][:, -1] - geometry["zhalf"][:, -1]), at(ps))
     roughness = tuple(at(surf[key]) for key in ("rough_mom", "rough_heat", "rough_moist", "rough_scale"))
     east, north = at(m.east), at(m.north)
-    gust, land = at(mem["gust"]), at(land)
+    gust = at(mem["gust"])
+    if isinstance(tiles, OverlapTiles) and tiles.land is not None:
+        roughness = tuple(torch.where(land, tiles.roughness, x) for x in roughness)
     raw = []
     for i in range(tiles.tile_count):
         sea = ~land if i == 0 else torch.zeros_like(land)
@@ -153,13 +155,23 @@ def fund_ice_sublimation(physics, vd, surf, sfc, coupled, tiles, dt, raw, *, par
     Capping one tile lowers the common air humidity increment and can cause the
     other tiles to bind. Each pass fixes at least one new demand per active column.
     """
-    fraction = tiles.fraction[:, 1:]
+    # On a mixed air column, re-solving for a binding ice tile can
+    # exhaust a soil store and vice versa. Solve both constraints together.
+    coast = isinstance(tiles, OverlapTiles) and tiles.land is not None
+    first = 0 if coast else 1
+    fraction = tiles.fraction[:, first:]
     stock = tiles.frozen_mass
-    q0 = torch.stack([tile["flux_q"] for tile in raw[1:]], -1)
-    dq = torch.stack([tile["dedq_atm"] for tile in raw[1:]], -1)
+    if coast:
+        stock = torch.cat((tiles.supply[:, None], stock), -1)
+    q0 = torch.stack([tile["flux_q"] for tile in raw[first:]], -1)
+    dq = torch.stack([tile["dedq_atm"] for tile in raw[first:]], -1)
 
     def demand():
-        return dt * (fraction * (q0 + dq * _at_tiles(tiles, coupled["delta_q"])[:, None]))
+        amount = dt * (fraction * (q0 + dq * _at_tiles(tiles, coupled["delta_q"])[:, None]))
+        if coast:
+            # Open water is handled by the liquid mass and salinity checks.
+            amount = torch.cat((torch.where(tiles.land, amount[:, 0], 0.)[:, None], amount[:, 1:]), -1)
+        return amount
 
     binding = demand() > stock
     if not (partition.any_cells(binding) if partition else binding.any()):
@@ -168,8 +180,8 @@ def fund_ice_sublimation(physics, vd, surf, sfc, coupled, tiles, dt, raw, *, par
     rate = stock / torch.where(fraction > 0, fraction, 1.) / dt
     keys = ("flux_q", "dedq_atm", "dedq_surf", "dedt_surf")
     while True:
-        for i, tile in enumerate(raw[1:]):
-            raw[i + 1] = {**tile, **{
+        for i, tile in enumerate(raw[first:]):
+            raw[i + first] = {**tile, **{
                 k: torch.where(binding[:, i], rate[:, i] if k == "flux_q" else 0., tile[k])
                 for k in keys
             }}
@@ -182,5 +194,6 @@ def fund_ice_sublimation(physics, vd, surf, sfc, coupled, tiles, dt, raw, *, par
         if not (partition.any_cells(binding) if partition else binding.any()):
             break
         limited = limited | binding
-    return coupled, raw, dict(ice_sublimation_limited=limited,
-                              ice_sublimation_withheld=torch.where(limited, requested - stock, 0.))
+    withheld = torch.where(limited, requested - stock, 0.)
+    return coupled, raw, dict(ice_sublimation_limited=limited[:, -2:],
+                              ice_sublimation_withheld=withheld[:, -2:])

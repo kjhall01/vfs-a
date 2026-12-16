@@ -4,6 +4,7 @@ Use [campaign.py](campaign.py) to run the [Earth shelf](EARTH_SHELF.md) or
 [aquaplanet](CAMPAIGN.md) configuration. Select the YAML with `--config`
 and pass the input paths explicitly. Command-line options override the
 corresponding model settings in the YAML.
+For separate atmosphere and surface meshes, use the [two-grid driver](MULTIRESOLUTION.md).
 The [device guide](GPU.md) covers CPU and accelerator configurations.
 
 At each physics interval, [exchange_step](driver.py) applies one

@@ -1,5 +1,5 @@
 # For workflows.coupled.multiresolution. The ocean mesh and number of
-# physics intervals are supplied on the command line. All surface cells are wet.
+# physics intervals are supplied on the command line. Add --geography or --island for land.
 start_year: 2001
 cells: 4096
 atmosphere_levels: 32

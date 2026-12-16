@@ -7,7 +7,7 @@
 | Installation and examples | [Repository README](../README.md) |
 | Coupled Earth with partial ocean columns | [Earth pilot and NetCDF output](../workflows/coupled/EARTH_SHELF.md) |
 | Coupled aquaplanet | [Campaign and restarts](../workflows/coupled/CAMPAIGN.md) |
-| Independent atmosphere and ocean meshes | [Two-grid aquaplanet and exchange budgets](../workflows/coupled/MULTIRESOLUTION.md) |
+| Independent atmosphere and ocean meshes | [Two-grid coasts, exchange budgets and restarts](../workflows/coupled/MULTIRESOLUTION.md) |
 | Plot fields on the native mesh | [Robinson maps and globes](NATIVE_MESH_PLOTTING.md) |
 | Coupled performance | [Profiler guide](../tools/PROFILE_COUPLED.md) |
 | Tensor shapes, units and geometry | [State ownership](STATE_OWNERSHIP.md) |

@@ -66,6 +66,8 @@ def prepare_exchange(receiver, surface, native, tiles, links, out):
     water, ice = (grid.to_air(receiver.wind.vector(u)[:, 0][grid.j]) for u in mid)
     work = ((links.stress[:, 0] * water).sum(-1)
             + (links.stress[:, 1:].sum(1) * ice).sum(-1))
+    if tiles.land is not None:
+        work = torch.where(tiles.land, 0., work)
     air = air.with_stress_work(grid.air_mean(work))
     a, b = grid.air.cell_area, grid.surface.cell_area
     error = (a * air.terms["stress_work"]).sum() - (b * sea.terms["stress_work"]).sum()
@@ -75,7 +77,7 @@ def prepare_exchange(receiver, surface, native, tiles, links, out):
     return candidate, air, sea, impulses
 
 
-def exchange_budget(adapter, grid, air, sea, impulses):
+def exchange_budget(adapter, grid, air, sea, report):
     """Transfers measured on each native grid, before reducing state budgets.
 
     Test the boundary impulse against virtual solid rotations of each mesh.
@@ -94,7 +96,10 @@ def exchange_budget(adapter, grid, air, sea, impulses):
 
     stress = air.stress.sum(1)
     into_air = adapter.mapping.transpose((a[:, None] * (stress + air.water_impulse))[:, None])
-    into_surface = impulses[0] + impulses[1]
+    into_surface = report.ocean_impulse + report.ice_impulse
+    if report.support_impulse is not None:
+        # Include the stationary reaction on land and closed coastal faces.
+        into_surface = into_surface + report.support_impulse
     torque = angular(grid.air, into_air) + angular(grid.surface, into_surface)
     norm = grid.air.radius * (into_air.abs().sum() + into_surface.abs().sum())
     return {

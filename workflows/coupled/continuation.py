@@ -26,7 +26,7 @@ def lock_run(directory, stack):
         raise ValueError(f"a campaign is already writing to {directory}") from error
 
 
-def latest_checkpoint(directory):
+def latest_checkpoint(directory, *, expected_format="coupled_restart_v1"):
     candidates = []
     for path in (directory / "restarts").glob("restart_*.nc"):
         stamp = path.stem.removeprefix("restart_")
@@ -40,7 +40,7 @@ def latest_checkpoint(directory):
         raise ValueError(f"no coupled checkpoint in {directory}")
     seconds, path = max(candidates, key=lambda entry: entry[0])
     with xr.open_dataset(path, decode_cf=False) as ds:
-        if ds.attrs.get("vfs_format") != "coupled_restart_v1" or ds.time.item() != seconds:
+        if ds.attrs.get("vfs_format") != expected_format or ds.time.item() != seconds:
             raise ValueError(f"invalid coupled checkpoint or inconsistent clock in {path}")
     return path
 
@@ -136,7 +136,7 @@ def check_grid(path, current, clock, *, component=None, regenerated_metrics=Fals
                 raise ValueError(f"restart grid values differ: {name}")
 
 
-def archive_previous_output(directory, seconds, fields):
+def archive_previous_output(directory, seconds, fields, *, two_grid=False):
     """Keep valid history through the checkpoint. Retain any superseded output for inspection."""
     root = directory / "history"
     root.mkdir(exist_ok=True)
@@ -163,23 +163,27 @@ def archive_previous_output(directory, seconds, fields):
                     dest.mkdir(parents=True, exist_ok=True)
                     path.rename(dest / path.name)
 
-    csv_path = directory / "diagnostics.csv"
-    csv_last = None
-    if csv_path.exists():
-        with csv_path.open(newline="") as f:
+    def retain_csv(name, extra_fields=()):
+        path = directory / name
+        if not path.exists():
+            return list(extra_fields), None
+        with path.open(newline="") as f:
             reader = csv.DictReader(f)
             rows = list(reader)
             header = reader.fieldnames or []
         retained = [row for row in rows if row.get("seconds") and int(row["seconds"]) <= seconds]
-        fields = list(dict.fromkeys([*header, *fields]))
-        if retained != rows or fields != header:
-            shutil.copy2(csv_path, archive / csv_path.name)
-            with atomic_path(csv_path) as tmp, tmp.open("w", newline="") as f:
-                writer = csv.DictWriter(f, fields, lineterminator="\n")
+        columns = list(dict.fromkeys([*header, *extra_fields]))
+        if retained != rows or columns != header:
+            shutil.copy2(path, archive / name)
+            with atomic_path(path) as tmp, tmp.open("w", newline="") as f:
+                writer = csv.DictWriter(f, columns, lineterminator="\n")
                 writer.writeheader()
                 writer.writerows(retained)
-        if retained:
-            csv_last = int(retained[-1]["seconds"])
+        return columns, int(retained[-1]["seconds"]) if retained else None
+
+    if two_grid:
+        retain_csv("exchange.csv")
+    fields, csv_last = retain_csv("diagnostics.csv", fields)
     nc_path = directory / "diagnostics.nc"
     nc_last = None
     if nc_path.exists():

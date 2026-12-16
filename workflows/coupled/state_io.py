@@ -16,8 +16,9 @@ def array(tensor):
 def grid_coordinates(adapter, air, receiver, sea, *, component=None):
     """Static mesh and column coordinates, independent of output time."""
     mesh = sea.coupled.ocean.ocean.mesh if component == "ocean" else adapter.model.mesh
-    if component is None and mesh is not sea.coupled.ocean.ocean.mesh:
-        raise ValueError("two-grid output requires separate native component coordinates")
+    grid = getattr(receiver, "exchange_grid", None)
+    if component is None and grid is not None:
+        return two_grid_coordinates(adapter, air, receiver, sea)
     air_column = adapter.model.column
     ocean = sea.coupled.ocean.ocean
     column = ocean.column
@@ -25,7 +26,17 @@ def grid_coordinates(adapter, air, receiver, sea, *, component=None):
     edge_xyz = array(mesh.edge_xyz)
     edge_coords = horizontal_coords(edge_xyz)
     vertex = horizontal_coords(array(mesh.vertex_xyz))
-    wet = np.ones(mesh.nCells, dtype=bool) if sea.land is None else array(receiver.land_surface.wet)
+    height = array(air_column.phi_s).reshape(-1) / adapter.model.dynamics.kernel.gravity
+    wet = np.ones(mesh.nCells, dtype=bool)
+    if sea.land is not None:
+        if component == "atmos" and grid is not None:
+            fraction = array(receiver.air_land_fraction)
+            coords["land_fraction"] = ("cell", fraction, {"units": "1"})
+            wet = fraction < 0.5
+        else:
+            wet = array(receiver.land_surface.wet)
+            if grid is not None:
+                height = array(receiver.height_m)
     coords.update(
         edge=np.arange(mesh.nEdges),
         edge_xyz=(("edge", "xyz"), edge_xyz, {"units": "1"}),
@@ -52,8 +63,7 @@ def grid_coordinates(adapter, air, receiver, sea, *, component=None):
         air_hybrid_a=("air_interface", array(air_column.A_interface), {"units": "Pa"}),
         air_hybrid_b=("air_interface", array(air_column.B_interface), {"units": "1"}),
         land_mask=("cell", (~wet).astype("i1"), {"flag_values": np.array([0, 1], dtype="i1"), "flag_meanings": "ocean land"}),
-        surface_height_m=("cell", np.broadcast_to(array(air_column.phi_s).reshape(-1), (mesh.nCells,))
-                          / adapter.model.dynamics.kernel.gravity, {"units": "m", "positive": "up"}),
+        surface_height_m=("cell", np.broadcast_to(height, (mesh.nCells,)), {"units": "m", "positive": "up"}),
         category=("category", ["thin", "thick"]),
     )
     if component != "atmos":
@@ -68,7 +78,7 @@ def grid_coordinates(adapter, air, receiver, sea, *, component=None):
             ocean_depth_m=("cell", depth, {"units": "m", "positive": "down"}),
             ocean_active_layer_count=("cell", np.count_nonzero(reference, axis=1).astype("i4")),
         )
-    if sea.land is not None:
+    if sea.land is not None and component != "atmos":
         dz = np.asarray(receiver.land_surface.column.thickness)
         coords.update(land_cell_index=("land_cell", np.flatnonzero(~wet), {"start_index": 0}),
                       soil_layer=("soil_layer", dz.cumsum() - dz / 2, {"units": "m", "positive": "down"}),
@@ -86,6 +96,30 @@ def grid_coordinates(adapter, air, receiver, sea, *, component=None):
     if hasattr(adapter, "geography_hash"):
         ds.attrs["geography_sha256"] = adapter.geography_hash
     return ds
+
+
+def two_grid_coordinates(adapter, air, receiver, sea):
+    """Independent native axes in one file. Compact land indexes refer to surface cells."""
+    fields = {}
+    common = ("cell_xyz", "edge_xyz", "cell_area", "cells_on_edge", "vertices_on_edge",
+              "land_mask", "surface_height_m")
+    for component, prefix, extras in (
+        ("atmos", "air_", ("air_hybrid_a", "air_hybrid_b", "land_fraction")),
+        ("ocean", "surface_", ("ocean_nominal_thickness", "ocean_reference_thickness",
+                              "ocean_depth_m", "category", "land_cell_index", "soil_layer_thickness")),
+    ):
+        native = grid_coordinates(adapter, air, receiver, sea, component=component)
+        for key in (*common, *extras):
+            if key in native:
+                field = native[key]
+                shared_name = key in common and not (component == "ocean" and key == "surface_height_m")
+                name = prefix + key if shared_name else key
+                dims = tuple(prefix + d if d in ("cell", "edge") else d for d in field.dims)
+                fields[name] = (dims, field.values, field.attrs)
+    return xr.Dataset(coords=fields, attrs=dict(
+        vfs_format="two_grid_restart_v1", sphere_radius_m=adapter.model.mesh.radius,
+        exchange_sha256=adapter.exchange_hash, geography_sha256=getattr(adapter, "geography_hash", ""),
+    ))
 
 
 def clock_attrs(adapter):
@@ -142,6 +176,11 @@ def _field_layout(name, value):
     return tuple(f"{name}_axis_{i}" for i in range(value.ndim)), None
 
 
+def _two_grid_dims(name, dims):
+    prefix = "air_" if name.startswith(("air_", "surface_output_last_")) else "surface_"
+    return tuple(prefix + d if d in ("cell", "edge") else d for d in dims)
+
+
 def attach_mesh_attributes(ds):
     """Associate native fields with the faces and edges of the topology variable."""
     if "mesh" in ds.coords:
@@ -167,7 +206,10 @@ def checkpoint(path, payload, *, grid=None, time_attrs=None, component=None, sec
         ds = ds.assign_coords(water_species=["vapor", "liquid", "ice"])
     stamp = payload["air"]["time_seconds"] if component is None else seconds
     ds = ds.assign_coords(time=xr.Variable((), stamp, attrs=time_attrs))
-    ds.attrs.update(vfs_format=f"{component}_ic_v1" if component else "coupled_restart_v1", fingerprint=payload["fingerprint"])
+    two_grid = component is None and ds.attrs.get("vfs_format") == "two_grid_restart_v1"
+    if not two_grid:
+        ds.attrs["vfs_format"] = f"{component}_ic_v1" if component else "coupled_restart_v1"
+    ds.attrs["fingerprint"] = payload["fingerprint"]
 
     def encode(obj, keys):
         if isinstance(obj, dict):
@@ -182,6 +224,8 @@ def checkpoint(path, payload, *, grid=None, time_attrs=None, component=None, sec
         if isinstance(obj, torch.Tensor):
             vals = array(obj)
             dims, units = _field_layout(name, vals)
+            if two_grid:
+                dims = _two_grid_dims(name, dims)
             ds[name] = xr.Variable(dims, vals, attrs={"units": units} if units else {})
             return ["tensor", name, list(dims)]
         if type(obj) not in (float, int, bool):
@@ -202,7 +246,8 @@ def read_checkpoint(path, *, component=None):
     if path.suffix != ".nc":
         raise ValueError("expected a .nc or .pt restart")
     with xr.open_dataset(path, engine="netcdf4", decode_times=False, mask_and_scale=False) as ds:
-        full = ds.attrs.get("vfs_format") == "coupled_restart_v1"
+        two_grid = component is None and ds.attrs.get("vfs_format") == "two_grid_restart_v1"
+        full = two_grid or ds.attrs.get("vfs_format") == "coupled_restart_v1"
         if not full and (component is None or ds.attrs.get("vfs_format") != f"{component}_ic_v1"):
             raise ValueError("expected a VFS coupled restart")
 
@@ -217,6 +262,8 @@ def read_checkpoint(path, *, component=None):
                 return item
             var = ds[item]
             if kind == "tensor":
+                if two_grid and var.dims != _two_grid_dims(item, _field_layout(item, var)[0]):
+                    raise ValueError(f"wrong native restart axes for {item}")
                 if var.dims != tuple(extra[0]):
                     raise ValueError(f"restart dimensions differ for {item}")
                 return torch.from_numpy(var.values.copy())

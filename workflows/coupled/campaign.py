@@ -605,8 +605,7 @@ def build(
 ):
     config.validate()
     if ocean_mesh is not None:
-        if geography is not None or island:
-            raise ValueError("two-grid exchange currently supports aquaplanets only")
+        from vfs.geometry.exchange_grid import ExchangeGrid
         if (config.device != "cpu" or config.dtype != "float64" or config.compile
                 or config.resident_coupled or config.resident_atmosphere or config.continuity_halo):
             raise ValueError("two-grid exchange requires serial eager CPU float64 execution")
@@ -647,10 +646,24 @@ def build(
         height = island_height
     elif geography is not None:
         mask, height, depth = (np.asarray(geography[k]) for k in ("land", "height_m", "depth_m"))
-        if (mask.dtype != np.bool_ or any(v.shape != (config.cells,) for v in (mask, height, depth))
+        count = config.cells if ocean_mesh is None else ocean_mesh.nCells
+        if (mask.dtype != np.bool_ or any(v.shape != (count,) for v in (mask, height, depth))
                 or not mask.any() or mask.all() or not np.isfinite(height).all() or not np.isfinite(depth).all()
                 or (height[~mask] != 0).any() or (height[mask] < 0).any() or (depth[~mask] <= 0).any()):
             raise ValueError("invalid coastal geometry: use mesh-ordered land mask, nonnegative terrain and positive wet depths")
+    grid = None
+    surface_height = None
+    if ocean_mesh is not None and height is not None:
+        # Land, outlets and shelf geometry live on the surface mesh. Air
+        # columns see the integral of terrain over their actual footprints.
+        if mesh is None:
+            from vfs import VoronoiMesh
+            with initialization_dtype(torch.float64):
+                mesh = VoronoiMesh(config.cells, generator_xyz=generator_xyz,
+                                   lloyd_iters=config.lloyd_iterations, rotation_scheme="compatible")
+        grid = ExchangeGrid(mesh, ocean_mesh)
+        surface_height = island_height(ocean_mesh) if island else torch.as_tensor(height, dtype=dtype)
+        height = grid.air_mean(surface_height[grid.j])
     adapter, air = example(
         source,
         cells=config.cells,
@@ -680,7 +693,7 @@ def build(
     mesh = adapter.model.mesh if ocean_mesh is None else ocean_mesh
     domain = None
     column_options = dict(total_depth=config.ocean_depth_m)
-    if ocean_mesh is not None and config.shelf_redi:
+    if ocean_mesh is not None and config.shelf_redi and height is None:
         # The split-explicit solver uses opening metrics, also for a flat
         # all-wet bed. No fictitious land or catchment is needed.
         depths = torch.full_like(mesh.cell_area, config.ocean_depth_m)
@@ -688,7 +701,10 @@ def build(
         column_options = dict(total_depth=depths, rest_thickness=rest_thickness(config),
                               partial_cells=config.partial_cell_layers)
     elif height is not None:
-        land = adapter.model.column.phi_s > 0 if island else torch.as_tensor(mask, device=device)
+        if island:
+            land = (adapter.model.column.phi_s if surface_height is None else surface_height) > 0
+        else:
+            land = torch.as_tensor(mask, device=device)
         depths = torch.full_like(mesh.cell_area, config.ocean_depth_m)
         if not island:
             depths[~land] = torch.as_tensor(depth[~mask], dtype=dtype, device=device)
@@ -759,18 +775,32 @@ def build(
     bare = SnowState(RidgingState(ocean, ice), torch.zeros_like(area))
     sea = owner.initialize(bare, config.ice_temperature_K)
     receiver = ThermalIceReceiver(owner)
-    if ocean_mesh is not None:
-        from vfs.geometry.exchange_grid import ExchangeGrid
-        receiver.exchange_grid = ExchangeGrid(adapter.model.mesh, ocean_mesh)
-    elif domain is not None:
-        receiver = CoastalReceiver(owner, adapter, land)
-        air = replace(air, surface={**air.surface, "land": land})
-        soil = receiver.land_surface.column.initialize(air.surface["t_surf"][land])
+    if height is not None:
+        receiver = CoastalReceiver(owner, adapter, land, height_m=surface_height)
+        air_mask = land
+        temperature = air.surface["t_surf"]
+        if grid is not None:
+            # Only column physics requiring a boolean uses majority cover.
+            # Surface exchange always uses the individual link masks.
+            receiver.air_land_fraction = grid.air_mean(land[grid.j].to(dtype)).clamp(0., 1.)
+            air_mask = receiver.air_land_fraction >= 0.5
+            temperature = grid.surface_mean(temperature[grid.i]) / grid.surface_mean(torch.ones_like(grid.area))
+        air = replace(air, surface={**air.surface, "land": air_mask})
+        soil = receiver.land_surface.column.initialize(temperature[land])
         sea = replace(sea, land=soil)
         digest = hashlib.sha256()
         for field in (land, depths):
             digest.update(field.detach().cpu().numpy().tobytes())
+        if surface_height is not None:
+            digest.update(surface_height.numpy().tobytes())
         adapter.geography_hash = digest.hexdigest()
+    if ocean_mesh is not None:
+        receiver.exchange_grid = grid = grid or ExchangeGrid(adapter.model.mesh, ocean_mesh)
+        digest = hashlib.sha256()
+        for field in (ocean_mesh.cell_xyz, ocean_mesh.cellsOnEdge, ocean_mesh.cell_area,
+                      grid.i, grid.j, grid.area):
+            digest.update(field.detach().numpy().tobytes())
+        adapter.exchange_hash = digest.hexdigest()
     receiver.ice_stress_substeps = config.ice_stress_substeps
     if config.ocean_penetrating_shortwave:
         receiver.penetrating_shortwave = RoquetHeating(
@@ -920,7 +950,11 @@ def advance(adapter, air, receiver, sea, dt, config, *, trace=None, surface_amou
     exchange_external = float((A * x.toa).sum() / A.sum())
     # These are pathway diagnostics. The atmosphere already supplied the
     # entire radiative amount and bed drag is an internal conversion.
-    if x.tile_shortwave is not None:
+    if "open_water_shortwave" in ar.column_result:
+        B = water.coupled.ocean.ocean.mesh.cell_area
+        ocean_report["ocean_open_water_shortwave_J_m2"] = float(
+            (B * ar.column_result["open_water_shortwave"]).sum() / B.sum())
+    elif x.tile_shortwave is not None:
         wet = ~evolved.surface["land"]
         ocean_report["ocean_open_water_shortwave_J_m2"] = float((A * wet * x.tile_shortwave[:, 0]).sum() / A.sum())
     if sr.subsurface_shortwave is not None:
@@ -993,8 +1027,9 @@ def advance(adapter, air, receiver, sea, dt, config, *, trace=None, surface_amou
     if surface_amounts is not None:
         surface_amounts.update(precipitation=x.rain + x.snow, evaporation=x.vapor.sum(-1))
     if sr.runoff_received is not None:
-        ocean_report.update(runoff_kg_m2=float((sr.runoff_received * A).sum() / A.sum()),
-                            runoff_gravity_heat_J_m2=float((sr.runoff_gravity_heat * A).sum() / A.sum()))
+        B = water.coupled.ocean.ocean.mesh.cell_area if not partition else A
+        ocean_report.update(runoff_kg_m2=float((sr.runoff_received * B).sum() / B.sum()),
+                            runoff_gravity_heat_J_m2=float((sr.runoff_gravity_heat * B).sum() / B.sum()))
     return (
         evolved,
         water,
@@ -1025,9 +1060,10 @@ def inventories(adapter, air, receiver, sea):
     land_energy = land_water = 0.
     if sea.land is not None:
         l = receiver.land_surface
-        wet_area = A * l.wet
-        land_energy = (A[l.land] * l.column.energy(sea.land)).sum()
-        land_water = (A[l.land] * sea.land.water()).sum()
+        wet_area = l.mesh.cell_area * l.wet
+        land_area = l.mesh.cell_area[l.land]
+        land_energy = (land_area * l.column.energy(sea.land)).sum()
+        land_water = (land_area * sea.land.water()).sum()
     return dict(
         energy=float((land_energy + air_diag["energy"] + receiver.snow.total_energy(sea)) / A.sum()),
         water=float(
@@ -1193,6 +1229,8 @@ def fingerprint(config, adapter, smoke_no_radiation, mesh_sha256=None):
     )
     if hasattr(adapter, "geography_hash"):
         payload["geography_hash"] = adapter.geography_hash
+    if hasattr(adapter, "exchange_hash"):
+        payload["exchange_hash"] = adapter.exchange_hash
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 

@@ -97,7 +97,7 @@ def snapshot(directory, adapter, air, receiver, sea, *, last_flux=None):
     if sea.land is not None:
         for name, field in vars(sea.land).items():
             dims = ("land_cell", "soil_layer") if field.ndim == 2 else ("land_cell",)
-            data["land_" + name] = (dims, array(field), {"units": FIELDS["land_" + name][1]})
+            ocean["land_" + name] = (dims, array(field), {"units": FIELDS["land_" + name][1]})
     if air.tke_energy is not None:
         data["air_tke_energy"] = (("cell", "air_interface"), array(air.tke_energy),
                                   {"units": "J m-2", "long_name": "TKE in native CP control volume"})

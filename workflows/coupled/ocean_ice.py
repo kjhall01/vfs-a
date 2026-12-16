@@ -41,15 +41,28 @@ class OceanIceReceiver:
     def check_geometry(self, adapter, atmosphere, state):
         domain = self.H.model.ocean.domain
         land = atmosphere.surface["land"]
+        ocean = state.coupled.ocean.ocean
+        if ocean.column.gravity != adapter.model.dynamics.kernel.gravity:
+            raise ValueError("component gravity must match")
+        grid = getattr(self, "exchange_grid", None)
+        if grid is not None:
+            if (getattr(adapter, "partition", None) or grid.air is not adapter.model.mesh
+                    or grid.surface is not ocean.mesh or grid.surface is not self.wind.mesh):
+                raise ValueError("exchange grid requires matching serial components")
+            if hasattr(self, "land_surface"):
+                if state.land is None or not torch.equal(land, self.air_land_fraction >= 0.5):
+                    raise ValueError("inconsistent two-grid land state or atmospheric mask")
+                land = self.land_surface.land
+            else:
+                if state.land is not None or land.any() or (domain is not None and not domain.wet_cell.all()):
+                    raise ValueError("land requires a coastal receiver")
+                return
+        elif ocean.mesh is not adapter.model.mesh:
+            raise ValueError("shared exchange currently requires the identical mesh object")
         if domain is None and land.any():
             raise ValueError("an all-wet ocean cannot receive land surface fluxes")
         if domain is not None and not torch.equal(~land, domain.wet_cell):
             raise ValueError("atmosphere and ocean coastline differ")
-        ocean = state.coupled.ocean.ocean
-        if ocean.mesh is not adapter.model.mesh:
-            raise ValueError("shared exchange currently requires the identical mesh object")
-        if ocean.column.gravity != adapter.model.dynamics.kernel.gravity:
-            raise ValueError("component gravity must match")
 
     def tiles(self, state, ice_temperature):
         """Explicit CT+273.15 SST approximation; caller supplies ice skin K.

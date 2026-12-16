@@ -26,8 +26,8 @@ class ColumnSurfaceReport:
 
 class LandCatchment:
     """Fixed land columns and area-conservative delivery to nearest wet outlets."""
-    def __init__(self, adapter, land_mask):
-        self.mesh = adapter.model.mesh
+    def __init__(self, adapter, land_mask, *, surface_mesh=None, geopotential=None):
+        self.mesh = adapter.model.mesh if surface_mesh is None else surface_mesh
         ref = self.mesh.cell_area
         if (land_mask.shape != ref.shape or land_mask.dtype != torch.bool
                 or land_mask.device != ref.device or land_mask.all() or not land_mask.any()):
@@ -41,7 +41,9 @@ class LandCatchment:
         _, outlet = cKDTree(xyz[~mask]).query(xyz[mask])
         self.outlet = torch.as_tensor(outlet, device=ref.device, dtype=torch.long)
 
-        phi = adapter.model.column.phi_s.expand_as(ref)
+        phi = adapter.model.column.phi_s.expand_as(ref) if geopotential is None else geopotential
+        if phi.shape != ref.shape or not torch.isfinite(phi).all():
+            raise ValueError("expected finite geopotential on the catchment mesh")
         self.wet_phi = phi[self.wet]
         self.column = LandColumn(adapter.model.dynamics.thermodynamics, surface_geopotential=phi[self.land])
         self.runoff_drop = phi[self.land] - self.wet_phi[self.outlet]
