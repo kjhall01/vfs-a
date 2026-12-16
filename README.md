@@ -10,6 +10,7 @@ and experiment configurations live in `workflows/` and run from a checkout.
 | --- | --- |
 | Run with continents, topography and shallow shelves | [Earth pilot, required inputs and restart instructions](workflows/coupled/EARTH_SHELF.md) |
 | Run a coupled aquaplanet | [Default aquaplanet](workflows/coupled/CAMPAIGN.md) or [4,096-cell full-depth configuration](workflows/coupled/FULL_DEPTH_4096.md) |
+| Couple different atmosphere and ocean resolutions | [Serial two-grid aquaplanet](workflows/coupled/MULTIRESOLUTION.md) |
 | Run atmosphere and physics with prescribed SST | [PyAM2.1 column and aquaplanet drivers](workflows/pyam21/README.md) |
 | Edit the native Earth land mask or bathymetry | [Browser geography editor](topography/README.md) |
 | Explore standalone dynamics | [Dry Held–Suarez atmosphere](examples/held_suarez.py), [moist atmosphere](examples/moist_atmosphere.py), [stratified ocean](examples/ocean_stratified.py) |

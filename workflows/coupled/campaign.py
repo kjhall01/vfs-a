@@ -600,9 +600,16 @@ def load_geography(path, *, mesh_sha256=None, xyz=None):
 
 
 def build(
-    config, source, radiation_data, *, smoke_no_radiation=False, generator_xyz=None, geography=None, island=False, mesh=None
+    config, source, radiation_data, *, smoke_no_radiation=False, generator_xyz=None, geography=None, island=False,
+    mesh=None, ocean_mesh=None,
 ):
     config.validate()
+    if ocean_mesh is not None:
+        if geography is not None or island:
+            raise ValueError("two-grid exchange currently supports aquaplanets only")
+        if (config.device != "cpu" or config.dtype != "float64" or config.compile
+                or config.resident_coupled or config.resident_atmosphere or config.continuity_halo):
+            raise ValueError("two-grid exchange requires serial eager CPU float64 execution")
     device = resolve_device(config.device)
     dtype = validate_precision(device, config.dtype)
     if radiation_data is None and not smoke_no_radiation:
@@ -630,7 +637,7 @@ def build(
     )
     if config.partial_cell_layers and not config.shelf_redi:
         raise ValueError("partial_cell_layers requires shelf_redi")
-    if config.shelf_redi and (not config.gm_redi or (geography is None and not island)):
+    if config.shelf_redi and (not config.gm_redi or (geography is None and not island and ocean_mesh is None)):
         raise ValueError('shelf_redi requires GM/Redi and coastal geography or an island')
     if island and geography is not None:
         raise ValueError("choose either island or supplied geography")
@@ -670,10 +677,17 @@ def build(
         ),
     )
     torch.set_num_threads(config.threads)
-    mesh = adapter.model.mesh
+    mesh = adapter.model.mesh if ocean_mesh is None else ocean_mesh
     domain = None
     column_options = dict(total_depth=config.ocean_depth_m)
-    if height is not None:
+    if ocean_mesh is not None and config.shelf_redi:
+        # The split-explicit solver uses opening metrics, also for a flat
+        # all-wet bed. No fictitious land or catchment is needed.
+        depths = torch.full_like(mesh.cell_area, config.ocean_depth_m)
+        domain = OceanDomain.global_ocean(mesh, depth=depths)
+        column_options = dict(total_depth=depths, rest_thickness=rest_thickness(config),
+                              partial_cells=config.partial_cell_layers)
+    elif height is not None:
         land = adapter.model.column.phi_s > 0 if island else torch.as_tensor(mask, device=device)
         depths = torch.full_like(mesh.cell_area, config.ocean_depth_m)
         if not island:
@@ -745,7 +759,10 @@ def build(
     bare = SnowState(RidgingState(ocean, ice), torch.zeros_like(area))
     sea = owner.initialize(bare, config.ice_temperature_K)
     receiver = ThermalIceReceiver(owner)
-    if domain is not None:
+    if ocean_mesh is not None:
+        from vfs.geometry.exchange_grid import ExchangeGrid
+        receiver.exchange_grid = ExchangeGrid(adapter.model.mesh, ocean_mesh)
+    elif domain is not None:
         receiver = CoastalReceiver(owner, adapter, land)
         air = replace(air, surface={**air.surface, "land": land})
         soil = receiver.land_surface.column.initialize(air.surface["t_surf"][land])
@@ -792,7 +809,7 @@ def _advance_water(adapter, evolved, receiver, sea, dt, config, trace):
     water = sea
     external = 0.0
     ocean_report = dict.fromkeys(OCEAN_SUMS + OCEAN_PEAKS, 0.0)
-    A = adapter.model.mesh.cell_area
+    A = sea.coupled.ocean.ocean.mesh.cell_area
     mix_dt = config.ocean_dt if config.mixing_dt is None else config.mixing_dt
     meso_dt = config.ocean_dt if config.mesoscale_dt is None else config.mesoscale_dt
     mixing_reports = []
@@ -893,6 +910,8 @@ def advance(adapter, air, receiver, sea, dt, config, *, trace=None, surface_amou
     )
     if exchange_fields is not None:
         exchange_fields["exchange"] = vars(x).copy()
+        if "exchange_budget" in ar.column_result:
+            exchange_fields["exchange_budget"] = ar.column_result["exchange_budget"]
         exchange_fields["exchange"]["runoff_received"] = sr.runoff_received
         exchange_fields["exchange"]["runoff_gravity_heat"] = sr.runoff_gravity_heat
     owned = partition.owned if partition else slice(None)
@@ -905,8 +924,9 @@ def advance(adapter, air, receiver, sea, dt, config, *, trace=None, surface_amou
         wet = ~evolved.surface["land"]
         ocean_report["ocean_open_water_shortwave_J_m2"] = float((A * wet * x.tile_shortwave[:, 0]).sum() / A.sum())
     if sr.subsurface_shortwave is not None:
-        ocean_report["ocean_subsurface_shortwave_J_m2"] = float((A * sr.subsurface_shortwave).sum() / A.sum())
-        ocean_report["ocean_seabed_shortwave_J_m2"] = float((A * sr.seabed_shortwave).sum() / A.sum())
+        B = water.coupled.ocean.ocean.mesh.cell_area if not partition else A
+        ocean_report["ocean_subsurface_shortwave_J_m2"] = float((B * sr.subsurface_shortwave).sum() / B.sum())
+        ocean_report["ocean_seabed_shortwave_J_m2"] = float((B * sr.seabed_shortwave).sum() / B.sum())
     exchange_upstream = float((A * ar.energy_changes["am2_energy_residual"]).sum() / A.sum())
     vapor_report = dict.fromkeys(VAPOR_SUMS + VAPOR_PEAKS, 0.0)
     if "ice_sublimation_limited" in ar.column_result:
@@ -1001,7 +1021,7 @@ def inventories(adapter, air, receiver, sea):
     air_diag = adapter.model.diagnostics(air.atmosphere)
     if air.tke_energy is not None:
         air_diag["energy"] = air_diag["energy"] + (A[:, None] * air.tke_energy).sum()
-    wet_area = A
+    wet_area = s.mesh.cell_area
     land_energy = land_water = 0.
     if sea.land is not None:
         l = receiver.land_surface
@@ -1024,13 +1044,42 @@ def inventories(adapter, air, receiver, sea):
     )
 
 
+def initial_ledger(adapter, air, receiver, sea):
+    return dict(
+        **dict.fromkeys(OCEAN_SUMS + OCEAN_PEAKS, 0.0),
+        **dict.fromkeys(VAPOR_SUMS + VAPOR_PEAKS, 0.0),
+        initial=inventories(adapter, air, receiver, sea),
+        external=0.0,
+        upstream=0.0,
+        radiation_energy_residual=0.0,
+        surface_residual=0.0,
+        air_residual=0.0,
+        radiation_residual=0.0,
+        steps=0,
+    )
+
+
+def record_interval(ledger, report):
+    ledger["steps"] += 1
+    ledger["external"] += report["external"]
+    ledger["upstream"] += report["upstream"]
+    ledger["radiation_energy_residual"] += report["radiation_energy_residual"]
+    accumulate_ocean(ledger, report)
+    for k in VAPOR_SUMS:
+        ledger[k] += report[k]
+    for k in VAPOR_PEAKS:
+        ledger[k] = max(ledger[k], report[k])
+    for k in ("surface_residual", "air_residual", "radiation_residual"):
+        ledger[k] = max(ledger[k], report[k])
+
+
 def diagnostics(adapter, air, receiver, sea, ledger, config=None):
     current = inventories(adapter, air, receiver, sea)
     s = sea.coupled.ocean.ocean
     ice = sea.coupled.ice
     T = receiver.snow.temperature(sea)
     present = ice.area > 0
-    A = adapter.model.mesh.cell_area
+    A = s.mesh.cell_area
     wet = torch.ones_like(A, dtype=torch.bool) if sea.land is None else receiver.land_surface.wet
     land_diag = {}
     if sea.land is not None:
@@ -1045,7 +1094,8 @@ def diagnostics(adapter, air, receiver, sea, ledger, config=None):
     wet_layers = wet[:, None] & (s.h > 0)
     peak_speed, peak_edge, peak_level = wet_ocean_peak(receiver.H.model, s)
     return dict(
-        **({"atmosphere_tke_J_m2": float((A * air.tke_energy.sum(-1)).sum()/A.sum())}
+        **({"atmosphere_tke_J_m2": float((adapter.model.mesh.cell_area * air.tke_energy.sum(-1)).sum()
+                                          / adapter.model.mesh.cell_area.sum())}
            if air.tke_energy is not None else {}),
         **land_diag,
         **entropy,
@@ -1522,18 +1572,7 @@ def main(argv=None):
         }
         run_inputs["island"] = args.island
         saved_output = None
-        ledger = dict(
-            **dict.fromkeys(OCEAN_SUMS + OCEAN_PEAKS, 0.0),
-            **dict.fromkeys(VAPOR_SUMS + VAPOR_PEAKS, 0.0),
-            initial=inventories(adapter, air, receiver, sea),
-            external=0.0,
-            upstream=0.0,
-            radiation_energy_residual=0.0,
-            surface_residual=0.0,
-            air_residual=0.0,
-            radiation_residual=0.0,
-            steps=0,
-        )
+        ledger = initial_ledger(adapter, air, receiver, sea)
         if donors:
             fresh = pack(adapter, air, receiver, sea, identity, ledger)
             mixed = apply_initial_conditions(donors, fresh, grid_coordinates(adapter, air, receiver, sea),
@@ -1738,17 +1777,7 @@ def main(argv=None):
                     if (seconds in scheduled or seconds == end or seconds % (config.diagnostic_hours * 3600) == 0
                             or seconds % (config.restart_days * DAY) == 0):
                         air, sea = materialize(pool)
-                ledger["steps"] += 1
-                ledger["external"] += report["external"]
-                ledger["upstream"] += report["upstream"]
-                ledger["radiation_energy_residual"] += report["radiation_energy_residual"]
-                accumulate_ocean(ledger, report)
-                for k in VAPOR_SUMS:
-                    ledger[k] += report[k]
-                for k in VAPOR_PEAKS:
-                    ledger[k] = max(ledger[k], report[k])
-                for k in ("surface_residual", "air_residual", "radiation_residual"):
-                    ledger[k] = max(ledger[k], report[k])
+                record_interval(ledger, report)
                 if report["ocean_carrier_subdivisions"]:
                     logger.warning("Day %.6f: subdivided %d ocean-ice dynamics steps for carrier outflow",
                                    seconds / DAY, report["ocean_carrier_subdivisions"])

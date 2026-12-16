@@ -44,13 +44,15 @@ def surface_currents(sea, domain):
     return {"uos": (vector * east).sum(-1), "vos": (vector * north).sum(-1)}
 
 
-def snapshot_fields(ds, sea, last, clock, domain=None):
+def snapshot_fields(ds, sea, last, clock, domain=None, *, air_ds=None):
     sst = array(sea_surface_temperature(sea))
     fields = {"sst": sst, **{k: array(v) for k, v in surface_currents(sea, domain).items()}}
     for name, attrs in {"sst": SST_ATTRS, **CURRENT_ATTRS}.items():
         ds[name] = (("time", "cell"), np.where(ds.land_mask.values, np.nan, fields[name])[None], attrs)
+    if air_ds is not None:
+        ds = air_ds
     for name, attrs in FLUX_ATTRS.items():
-        rate = array(last[name]) / last["dt"] if last is not None else np.full_like(sst, np.nan)
+        rate = array(last[name]) / last["dt"] if last is not None else np.full(ds.sizes["cell"], np.nan, dtype=sst.dtype)
         ds[name] = (("time", "cell"), rate[None], {**attrs, "cell_methods": "time: mean",
                     "comment": "Mean over the preceding coupling interval; see surface_flux_time_bounds."})
     end = int(ds.time.values[0])

@@ -78,7 +78,7 @@ class OceanIceReceiver:
         tiles.validate(s.mesh)
         return tiles
 
-    def prepare(self, initial, exchange, tiles, *, runoff=None):
+    def prepare(self, initial, exchange, tiles, *, runoff=None, return_midpoints=False):
         """Mass and reciprocal impulses; finalize common finite stress work.
 
         No state is mutated. Rain passes through ice; snow is intercepted by
@@ -143,18 +143,17 @@ class OceanIceReceiver:
             coupled=replace(old, ice=ice1, ocean=replace(old.ocean, ocean=trial)),
             snow_mass=snow1,
         )
-        # Both native discretizations use the transpose of the SAME cell wind
-        # reconstruction. Cancellation is exact in generalized edge momentum.
-        into_ocean = (exchange.rain + open_snow)[
-            :, None
-        ] * exchange.precipitation_velocity - exchange.vapor[
-            :, 0, None
-        ] * exchange.vapor_velocity[
-            :, 0
-        ]
-        into_ice = snowfall.sum(-1, keepdim=True) * exchange.precipitation_velocity - (
-            exchange.vapor[:, 1:, None] * exchange.vapor_velocity[:, 1:]
-        ).sum(1)
+        # Project with the transpose of the reconstruction used for the
+        # surface velocity. A multi-grid record already summed donor impulses.
+        if exchange.tile_water_impulse is None:
+            into_ocean = ((exchange.rain + open_snow)[:, None] * exchange.precipitation_velocity
+                          - exchange.vapor[:, 0, None] * exchange.vapor_velocity[:, 0])
+            into_ice = snowfall.sum(-1, keepdim=True) * exchange.precipitation_velocity - (
+                exchange.vapor[:, 1:, None] * exchange.vapor_velocity[:, 1:]
+            ).sum(1)
+        else:
+            into_ocean = -exchange.tile_water_impulse[:, 0]
+            into_ice = -exchange.tile_water_impulse[:, 1:].sum(1)
         Iw, Ii = (self.wind.transpose((A * x)[:, None]) for x in (into_ocean, into_ice))
         Jw, Ji = (
             self.wind.transpose((-A * x)[:, None])
@@ -187,8 +186,14 @@ class OceanIceReceiver:
         jw, ji = Jw / steps, Ji / steps
         dw, di = jw / safe(M1), ji / safe(N1)
         stress_ke = torch.zeros_like(jw)
+        if return_midpoints:
+            water_mid = torch.zeros_like(jw)
+            ice_mid = torch.zeros_like(ji)
         coupled = candidate.coupled
         for step in range(steps):
+            if return_midpoints:
+                water_mid = water_mid + (uw + 0.5 * dw) / steps
+                ice_mid = ice_mid + (ui + 0.5 * di) / steps
             stress_ke = stress_ke + ((uw + 0.5 * dw) * jw + (ui + 0.5 * di) * ji)
             uw1 = uw + dw
             ui1 = torch.where(N1 > 0, ui + di, 0.0)
@@ -220,7 +225,11 @@ class OceanIceReceiver:
             - Jw
             - Ji
         )
-        return candidate, exchange, (Iw + Jw, Ii + Ji, residual)
+        result = candidate, exchange, (Iw + Jw, Ii + Ji, residual)
+        if return_midpoints:
+            # A vacated ice edge gave its whole impulse to liquid.
+            return *result, (water_mid, torch.where(vacated, water_mid, ice_mid))
+        return result
 
     def finish(self, initial, candidate, exchange, impulses, *, storage_change=None, runoff=None, runoff_energy=None):
         H = self.H

@@ -1,5 +1,8 @@
 # One-year coupled aquaplanet
 
+For independent atmosphere and ocean resolutions, use the
+[two-grid aquaplanet pilot](MULTIRESOLUTION.md). The campaign below uses a shared mesh.
+
 The [coastal campaign guide](https://github.com/kjhall01/vfs-a/blob/2fec020844bea9a2177d8ed18aaee3a43c8919bc/handoff/COASTAL_CAMPAIGN.md) covers island runs, prescribed coastlines and the paired A100 benchmark.
 
 The campaign advances the actual VFS moist atmosphere with PyAM21 physics,

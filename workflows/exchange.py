@@ -8,6 +8,7 @@ flux or chooses its own water enthalpy. The producer owns the interval.
 from dataclasses import dataclass, field, replace
 import math
 import torch
+from vfs.geometry.exchange_grid import ExchangeGrid
 
 
 @dataclass(frozen=True)
@@ -28,7 +29,9 @@ class SurfaceTiles:
     tile_count = 3
 
     def validate(self, mesh):
-        ref = mesh.cell_area
+        self._validate(mesh.cell_area, mesh.cell_xyz)
+
+    def _validate(self, ref, centers):
         count = self.tile_count
         for name in ("fraction", "temperature", "albedo", "velocity"):
             x = getattr(self, name)
@@ -55,9 +58,31 @@ class SurfaceTiles:
             (self.albedo < 0) | (self.albedo > 1)
         ).any():
             raise ValueError("invalid skin temperature or albedo")
-        radial = (self.velocity * mesh.cell_xyz[:, None]).sum(-1)
+        radial = (self.velocity * centers[:, None]).sum(-1)
         if (radial.abs() > 128 * eps * self.velocity.abs().amax(-1).clamp_min(1)).any():
             raise ValueError("surface velocity must be tangent")
+
+
+@dataclass(frozen=True)
+class OverlapTiles(SurfaceTiles):
+    """Open water and both ice categories per link, in the local air frame."""
+    grid: ExchangeGrid
+
+    @classmethod
+    def gather(cls, grid, tiles):
+        tiles.validate(grid.surface)
+        j = grid.j
+        # Each link can consume its own share of the frozen stock. Account
+        # for the last few ulps of geometric quadrature in this hard bound.
+        coverage = grid.surface_mean(torch.ones_like(grid.area))
+        stock = tiles.frozen_mass / coverage[:, None]
+        return cls(tiles.fraction[j], tiles.temperature[j], grid.to_air(tiles.velocity[j]),
+                   tiles.albedo[j], grid, frozen_mass=stock[j])
+
+    def validate(self, mesh):
+        if mesh is not self.grid.air:
+            raise ValueError("overlap tiles belong to a different atmospheric grid")
+        self._validate(self.grid.area, mesh.cell_xyz[self.grid.i])
 
 
 @dataclass(frozen=True)
@@ -77,8 +102,8 @@ class Exchange:
     snow: torch.Tensor
     sensible: torch.Tensor
     stress: torch.Tensor
-    vapor_velocity: torch.Tensor
-    precipitation_velocity: torch.Tensor
+    vapor_velocity: torch.Tensor | None
+    precipitation_velocity: torch.Tensor | None
     terms: dict
     sw_surface: torch.Tensor
     lw_surface: torch.Tensor
@@ -87,6 +112,9 @@ class Exchange:
 
     snow_fraction: torch.Tensor | None = None  # precipitation footprint after a tile is exhausted
     tile_shortwave: torch.Tensor | None = None  # [C,tile] absorbed sunlight, J/m² of cell
+    # Net water mass can vanish even with nonzero impulse. Reduced records
+    # retain that impulse by tile in place of any effective donor velocities.
+    tile_water_impulse: torch.Tensor | None = None
 
     def validate(self, mesh):
         ref = mesh.cell_area
@@ -102,12 +130,17 @@ class Exchange:
         if self.vapor.ndim != 2 or self.vapor.shape[1] not in (1, 3):
             raise ValueError("invalid exchange tile count")
         count = self.vapor.shape[1]
+        if self.tile_water_impulse is None:
+            momentum = (("vapor_velocity", (c, count, 3)), ("precipitation_velocity", (c, 3)))
+        else:
+            if self.vapor_velocity is not None or self.precipitation_velocity is not None:
+                raise ValueError("ambiguous water impulse")
+            momentum = (("tile_water_impulse", (c, count, 3)),)
         for name, shape in (
             ("vapor", (c, count)),
             ("sensible", (c, count)),
             ("stress", (c, count, 3)),
-            ("vapor_velocity", (c, count, 3)),
-            ("precipitation_velocity", (c, 3)),
+            *momentum,
             *((k, (c,)) for k in ("rain", "snow", "sw_surface", "lw_surface", "toa")),
         ):
             x = getattr(self, name)
@@ -163,16 +196,10 @@ class Exchange:
                 or not torch.isfinite(x).all()
             ):
                 raise ValueError("invalid tiled surface thermal energy")
-        for x in (self.vapor_velocity, self.stress):
-            radial = (x * mesh.cell_xyz[:, None]).sum(-1)
+        for x in (self.stress, *(getattr(self, name) for name, _ in momentum)):
+            radial = (x * (mesh.cell_xyz if x.ndim == 2 else mesh.cell_xyz[:, None])).sum(-1)
             if (radial.abs() > 128 * eps * x.abs().amax(-1).clamp_min(1)).any():
                 raise ValueError("exchange vectors must be tangent")
-        x = self.precipitation_velocity
-        if (
-            (x * mesh.cell_xyz).sum(-1).abs()
-            > 128 * eps * x.abs().amax(-1).clamp_min(1)
-        ).any():
-            raise ValueError("precipitation velocity must be tangent")
 
     @property
     def water(self):
@@ -180,6 +207,8 @@ class Exchange:
 
     @property
     def water_impulse(self):
+        if self.tile_water_impulse is not None:
+            return self.tile_water_impulse.sum(1)
         return (self.vapor[..., None] * self.vapor_velocity).sum(1) - (
             self.rain + self.snow
         )[:, None] * self.precipitation_velocity
@@ -202,7 +231,11 @@ class Exchange:
         tiles.validate(adapter.model.mesh)
         if not math.isfinite(dt) or dt <= 0 or not float(dt).is_integer():
             raise ValueError("positive integer exchange interval required")
-        f = out["tile_fluxes"]
+        grid = tiles.grid if isinstance(tiles, OverlapTiles) else None
+        def gather(value):
+            return value[grid.i] if grid is not None else value
+
+        f = out["link_fluxes"] if grid is not None else out["tile_fluxes"]
         if any(f[key].shape != tiles.fraction.shape for key in ("flux_q", "flux_t", "flux_u", "flux_v")):
             raise ValueError("fluxes and surface tiles must have the same shape")
         vapor, sensible = dt * f["flux_q"], dt * f["flux_t"]
@@ -220,17 +253,17 @@ class Exchange:
             exposed = torch.where(gone, ice, 0.).sum(-1, keepdim=True)
             snow_fraction = torch.cat((tiles.fraction[:, :1] + exposed,
                                        torch.where(gone, 0., ice)), -1)
-        rain, snow = dt * out["lprec"], dt * out["fprec"]
+        rain, snow = dt * gather(out["lprec"]), dt * gather(out["fprec"])
         if (rain < 0).any() or (snow < 0).any():
             raise ValueError("precipitation must be nonnegative")
         m = adapter.mapping
         stress = dt * (
-            f["flux_u"][..., None] * m.east[:, None]
-            + f["flux_v"][..., None] * m.north[:, None]
+            f["flux_u"][..., None] * gather(m.east)[:, None]
+            + f["flux_v"][..., None] * gather(m.north)[:, None]
         )
-        va = m.vector(state.atmosphere.u_e)[:, -1]
+        va = gather(m.vector(state.atmosphere.u_e)[:, -1])
         vv = torch.where((vapor >= 0)[..., None], tiles.velocity, va[:, None])
-        Ta = column["T"][:, -1]
+        Ta = gather(column["T"][:, -1])
         Tv = torch.where(vapor >= 0, tiles.temperature, Ta[:, None])
         th = adapter.model.dynamics.thermodynamics
         hv = th.L_v_ref + th.cp_v * (Tv - th.T_ref)
@@ -242,12 +275,14 @@ class Exchange:
         if r is not None:
             # Use the SAME cached interface fluxes used by the air ledger.
             # Re-emitting sigma*T_current**4 between radiation calls breaks it.
-            sw = dt * (r["dfsw"][:, -1] - r["ufsw"][:, -1])
-            lw = -dt * r["flxnet"][:, -1]
-            toa = dt * (r["dfsw"][:, 0] - r["ufsw"][:, 0] - r["flxnet"][:, 0])
+            sw = dt * gather(r["dfsw"][:, -1] - r["ufsw"][:, -1])
+            lw = -dt * gather(r["flxnet"][:, -1])
+            toa = dt * gather(r["dfsw"][:, 0] - r["ufsw"][:, 0] - r["flxnet"][:, 0])
         phi = torch.as_tensor(
             state.atmosphere.column.phi_s, dtype=rain.dtype, device=rain.device
         )
+        if grid is not None:
+            phi = gather(phi.expand_as(out["lprec"]))
         terms = dict(
             sensible=sensible.sum(-1),
             vapor_enthalpy=(vapor * hv).sum(-1),
@@ -265,10 +300,19 @@ class Exchange:
         # not three independently calculated atmospheric radiation columns.
         absorption = tiles.fraction * (1 - tiles.albedo)
         denom = absorption.sum(-1, keepdim=True)
+        if grid is not None:
+            denom = gather(grid.air_mean(denom))
         weights = torch.where(
             denom > 0, absorption / denom.clamp_min(1e-300), tiles.fraction
         )
         tile_shortwave = sw[:, None] * weights
+        if grid is not None and r is not None:
+            # Repartition one cached column net. Infer a common downward
+            # longwave flux, then subtract each link's local emission.
+            sw = tile_shortwave.sum(-1)
+            local = (tiles.fraction * (5.670374419e-8 * tiles.temperature**4)).sum(-1)
+            lw = lw + dt * (gather(grid.air_mean(local)) - local)
+            terms["radiation"] = toa - sw - lw
         thermal = tile_shortwave + lw[:, None] * tiles.fraction
         if r is not None:
             emission = 5.670374419e-8 * tiles.temperature**4

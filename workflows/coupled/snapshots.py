@@ -40,6 +40,8 @@ def snapshot(directory, adapter, air, receiver, sea, *, last_flux=None):
             {"units": "m s-1"},
         ),
         "cloud_fraction": (("cell", "air_interface"), array(air.cloud_fraction), {"units": "1"}),
+    }
+    ocean = {
         "ocean_temperature": (
             ("cell", "ocean_level"),
             array(s.temperature()),
@@ -105,14 +107,23 @@ def snapshot(directory, adapter, air, receiver, sea, *, last_flux=None):
             array(f[k]),
             {"units": "kg kg-1"},
         )
-    grid = grid_coordinates(adapter, air, receiver, sea)
-    ds = xr.Dataset(data).expand_dims(time=[air.time_seconds]).assign_coords(grid.coords)
-    ds.attrs.update(grid.attrs, vfs_format="coupled_snapshot_v1", description="VFS coupled instantaneous state")
-    ds.time.attrs.update(clock_attrs(adapter))
-    snapshot_fields(ds, sea, last_flux, clock_attrs(adapter), receiver.H.model.ocean.domain)
+    def dataset(values, component=None):
+        grid = grid_coordinates(adapter, air, receiver, sea, component=component)
+        ds = xr.Dataset(values).expand_dims(time=[air.time_seconds]).assign_coords(grid.coords)
+        ds.attrs.update(grid.attrs, vfs_format="coupled_snapshot_v1", description="VFS coupled instantaneous state")
+        ds.time.attrs.update(clock_attrs(adapter))
+        return ds
+
+    if getattr(receiver, "exchange_grid", None) is None:
+        ds = air_ds = dataset({**data, **ocean})
+    else:
+        air_ds, ds = dataset(data, "atmos"), dataset(ocean, "ocean")
+    snapshot_fields(ds, sea, last_flux, clock_attrs(adapter), receiver.H.model.ocean.domain, air_ds=air_ds)
     h = ds.ocean_thickness
     depth = (h.cumsum("ocean_level") - h / 2).where((h > 0) & (ds.land_mask == 0))
     depth.attrs.update(long_name="ocean layer midpoint below instantaneous free surface", units="m", positive="down")
-    ds = ds.set_coords("air_pressure").assign_coords(ocean_layer_depth=depth)
-    attach_mesh_attributes(ds)
-    write_component_fields(directory, snapshot_path(air.time_seconds), ds)
+    ds.coords["ocean_layer_depth"] = depth
+    air_ds.coords["air_pressure"] = air_ds["air_pressure"]
+    for part in ([ds] if ds is air_ds else [air_ds, ds]):
+        attach_mesh_attributes(part)
+        write_component_fields(directory, snapshot_path(air.time_seconds), part)

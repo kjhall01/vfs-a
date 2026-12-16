@@ -13,9 +13,11 @@ def array(tensor):
     return tensor.detach().cpu().numpy()
 
 
-def grid_coordinates(adapter, air, receiver, sea):
+def grid_coordinates(adapter, air, receiver, sea, *, component=None):
     """Static mesh and column coordinates, independent of output time."""
-    mesh = adapter.model.mesh
+    mesh = sea.coupled.ocean.ocean.mesh if component == "ocean" else adapter.model.mesh
+    if component is None and mesh is not sea.coupled.ocean.ocean.mesh:
+        raise ValueError("two-grid output requires separate native component coordinates")
     air_column = adapter.model.column
     ocean = sea.coupled.ocean.ocean
     column = ocean.column
@@ -24,10 +26,6 @@ def grid_coordinates(adapter, air, receiver, sea):
     edge_coords = horizontal_coords(edge_xyz)
     vertex = horizontal_coords(array(mesh.vertex_xyz))
     wet = np.ones(mesh.nCells, dtype=bool) if sea.land is None else array(receiver.land_surface.wet)
-    depth = array(column.total_depth_like(ocean.h))[:, 0] * wet
-    nominal = array(adapter.campaign_ocean_thickness)
-    reference = (array(column.layer_reference) * wet[:, None] if column.layer_reference is not None
-                 else depth[:, None] * (nominal / nominal.sum()))
     coords.update(
         edge=np.arange(mesh.nEdges),
         edge_xyz=(("edge", "xyz"), edge_xyz, {"units": "1"}),
@@ -53,16 +51,23 @@ def grid_coordinates(adapter, air, receiver, sea):
         air_interface=np.arange(air_column.A_interface.numel()),
         air_hybrid_a=("air_interface", array(air_column.A_interface), {"units": "Pa"}),
         air_hybrid_b=("air_interface", array(air_column.B_interface), {"units": "1"}),
-        ocean_level=np.arange(column.n_layers),
-        ocean_nominal_thickness=("ocean_level", nominal, {"units": "m"}),
-        ocean_reference_thickness=(("cell", "ocean_level"), reference, {"units": "m"}),
-        ocean_depth_m=("cell", depth, {"units": "m", "positive": "down"}),
-        ocean_active_layer_count=("cell", np.count_nonzero(reference, axis=1).astype("i4")),
         land_mask=("cell", (~wet).astype("i1"), {"flag_values": np.array([0, 1], dtype="i1"), "flag_meanings": "ocean land"}),
         surface_height_m=("cell", np.broadcast_to(array(air_column.phi_s).reshape(-1), (mesh.nCells,))
                           / adapter.model.dynamics.kernel.gravity, {"units": "m", "positive": "up"}),
         category=("category", ["thin", "thick"]),
     )
+    if component != "atmos":
+        depth = array(column.total_depth_like(ocean.h))[:, 0] * wet
+        nominal = array(adapter.campaign_ocean_thickness)
+        reference = (array(column.layer_reference) * wet[:, None] if column.layer_reference is not None
+                     else depth[:, None] * (nominal / nominal.sum()))
+        coords.update(
+            ocean_level=np.arange(column.n_layers),
+            ocean_nominal_thickness=("ocean_level", nominal, {"units": "m"}),
+            ocean_reference_thickness=(("cell", "ocean_level"), reference, {"units": "m"}),
+            ocean_depth_m=("cell", depth, {"units": "m", "positive": "down"}),
+            ocean_active_layer_count=("cell", np.count_nonzero(reference, axis=1).astype("i4")),
+        )
     if sea.land is not None:
         dz = np.asarray(receiver.land_surface.column.thickness)
         coords.update(land_cell_index=("land_cell", np.flatnonzero(~wet), {"start_index": 0}),
@@ -75,8 +80,9 @@ def grid_coordinates(adapter, air, receiver, sea):
         "ocean_vertical_coordinate": "partial cells" if column.layer_reference is not None else "stretched layers",
     })
     ds.vertices_on_cell.encoding["_FillValue"] = -1
-    if getattr(adapter, "campaign_mesh_sha256", None):
-        ds.attrs["mesh_sha256"] = adapter.campaign_mesh_sha256
+    key = "ocean_mesh_sha256" if component == "ocean" else "campaign_mesh_sha256"
+    if getattr(adapter, key, None):
+        ds.attrs["mesh_sha256"] = getattr(adapter, key)
     if hasattr(adapter, "geography_hash"):
         ds.attrs["geography_sha256"] = adapter.geography_hash
     return ds

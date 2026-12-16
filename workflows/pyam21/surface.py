@@ -5,7 +5,15 @@ from dataclasses import dataclass, replace
 import torch
 from pyam21.sat_vapor_pres import get_sat_vapor_pres
 from pyam21.physics.am2 import ALBEDO_BANDS
-from workflows.exchange import SurfaceTiles
+from workflows.exchange import SurfaceTiles, OverlapTiles
+
+
+def _air_mean(tiles, values):
+    return tiles.grid.air_mean(values) if isinstance(tiles, OverlapTiles) else values
+
+
+def _at_tiles(tiles, values):
+    return values[tiles.grid.i] if isinstance(tiles, OverlapTiles) else values
 
 
 @dataclass(frozen=True)
@@ -48,8 +56,8 @@ def prepare_surface(state, tiles):
         surf["land"] = tiles.land
         for key in ("rough_mom", "rough_heat", "rough_moist", "rough_scale"):
             surf[key] = torch.where(tiles.land, tiles.roughness, surf[key])
-    surf["t_surf"] = (tiles.fraction * tiles.temperature**4).sum(-1) ** 0.25
-    surf["albedo"] = (tiles.fraction * tiles.albedo).sum(-1)
+    surf["t_surf"] = _air_mean(tiles, (tiles.fraction * tiles.temperature**4).sum(-1)) ** 0.25
+    surf["albedo"] = _air_mean(tiles, (tiles.fraction * tiles.albedo).sum(-1))
     surf["albedo_bands"] = {k: surf["albedo"] for k in ALBEDO_BANDS}
     return replace(state, surface=surf)
 
@@ -65,39 +73,39 @@ def surface_layer(adapter, columns, geometry, surf, mem, tiles):
         # Land availability limits evaporation; dew uses the full gradient.
         q_land = q_air + torch.where(gradient > 0, tiles.availability * gradient, gradient)
         q_surface = torch.where(land, q_land, q_air)
+    # Only the near-surface arguments are gathered. Full atmospheric columns,
+    # the implicit bottom solve and the radiation cache stay on the air mesh.
+    def at(x):
+        return _at_tiles(tiles, x)
+
+    q_air, q_surface = at(q_air), at(q_surface)
+    bottom = (at(T[:, -1]), q_air, at(u[:, -1]), at(v[:, -1]), at(geometry["pfull"][:, -1]),
+              at(geometry["zfull"][:, -1] - geometry["zhalf"][:, -1]), at(ps))
+    roughness = tuple(at(surf[key]) for key in ("rough_mom", "rough_heat", "rough_moist", "rough_scale"))
+    east, north = at(m.east), at(m.north)
+    gust, land = at(mem["gust"]), at(land)
     raw = []
     for i in range(tiles.tile_count):
         sea = ~land if i == 0 else torch.zeros_like(land)
-        ui = (tiles.velocity[:, i] * m.east).sum(-1)
-        vi = (tiles.velocity[:, i] * m.north).sum(-1)
+        ui = (tiles.velocity[:, i] * east).sum(-1)
+        vi = (tiles.velocity[:, i] * north).sum(-1)
         raw.append(
             p.sflux(
-                T[:, -1],
-                R[:, -1, 0],
-                u[:, -1],
-                v[:, -1],
-                geometry["pfull"][:, -1],
-                geometry["zfull"][:, -1] - geometry["zhalf"][:, -1],
-                ps,
+                *bottom,
                 tiles.temperature[:, i],
                 tiles.temperature[:, i],
                 q_surface if i == 0 else q_air,
                 ui,
                 vi,
-                surf["rough_mom"],
-                surf["rough_heat"],
-                surf["rough_moist"],
-                surf["rough_scale"],
-                mem["gust"],
-                land,
-                sea,
+                *roughness, gust, land, sea,
             )
         )
     if tiles.tile_count == 1:
         return raw[0], raw
     # Bulk turbulence gets area-mean surface diagnostics; the implicit bottom
     # solve uses weighted fluxes/derivatives. This is an explicit mosaic closure.
-    bulk = {k: sum(tiles.fraction[:, i] * raw[i][k] for i in range(3)) for k in raw[0]}
+    bulk = {k: _air_mean(tiles, sum(tiles.fraction[:, i] * tile[k]
+                                    for i, tile in enumerate(raw))) for k in raw[0]}
     return bulk, raw
 
 
@@ -112,7 +120,8 @@ def tile_fluxes(raw, tiles, vd, coupled):
     )
     return {
         k: torch.stack(
-            [tiles.fraction[:, i] * (raw[i][k] + raw[i][deriv] * d) for i in range(len(raw))],
+            [tiles.fraction[:, i] * (raw[i][k] + raw[i][deriv] * _at_tiles(tiles, d))
+             for i in range(len(raw))],
             -1,
         )
         for k, (deriv, d) in delta.items()
@@ -142,14 +151,15 @@ def fund_ice_sublimation(physics, vd, surf, sfc, coupled, tiles, dt, raw, *, par
     The supply is frozen mass per cell area at interval start. Snow diagnosed
     later by moist physics first becomes available during the next interval.
     Capping one tile lowers the common air humidity increment and can cause the
-    other tile to bind. At most two solves are needed for two frozen categories.
+    other tiles to bind. Each pass fixes at least one new demand per active column.
     """
     fraction = tiles.fraction[:, 1:]
     stock = tiles.frozen_mass
     q0 = torch.stack([tile["flux_q"] for tile in raw[1:]], -1)
     dq = torch.stack([tile["dedq_atm"] for tile in raw[1:]], -1)
+
     def demand():
-        return dt * (fraction * (q0 + dq * coupled["delta_q"][:, None]))
+        return dt * (fraction * (q0 + dq * _at_tiles(tiles, coupled["delta_q"])[:, None]))
 
     binding = demand() > stock
     if not (partition.any_cells(binding) if partition else binding.any()):
@@ -157,14 +167,14 @@ def fund_ice_sublimation(physics, vd, surf, sfc, coupled, tiles, dt, raw, *, par
     limited = binding
     rate = stock / torch.where(fraction > 0, fraction, 1.) / dt
     keys = ("flux_q", "dedq_atm", "dedq_surf", "dedt_surf")
-    for _ in range(2):
+    while True:
         for i, tile in enumerate(raw[1:]):
             raw[i + 1] = {**tile, **{
                 k: torch.where(binding[:, i], rate[:, i] if k == "flux_q" else 0., tile[k])
                 for k in keys
             }}
         # raw[0] also carries any previously prescribed land evaporation flux.
-        sfc = {**sfc, **{k: sum(tiles.fraction[:, i] * tile[k] for i, tile in enumerate(raw))
+        sfc = {**sfc, **{k: _air_mean(tiles, sum(tiles.fraction[:, i] * tile[k] for i, tile in enumerate(raw)))
                          for k in keys}}
         coupled = physics.couple(vd, sfc, surf, update_ocean=False)
         requested = demand()

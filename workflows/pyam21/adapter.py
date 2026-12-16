@@ -20,7 +20,7 @@ from vfs.atmosphere.tke import AtmosphericTKE
 from .mapping import ColumnMap, average, distribute, species_increment, species_endpoint
 from .state import PhysicsState, PhysicsReport, copy_tree
 from .energy import exchanges, transfer_energy
-from .surface import ColumnTiles, fund_column_evaporation, fund_ice_sublimation, surface_layer, tile_fluxes
+from .surface import ColumnTiles, OverlapTiles, fund_column_evaporation, fund_ice_sublimation, surface_layer, tile_fluxes
 from .vapor import fund_interface_vapor, restore_positive_vapor
 
 PYAM21_REVISION = "e1bdfcc3b23c05adea80b35af880702bb85718eb"
@@ -476,6 +476,10 @@ class AM2Adapter:
                 )
             if tile_raw is not None:
                 out["tile_fluxes"] = tile_fluxes(tile_raw, surface_tiles, dn["vd"], cpl)
+                if isinstance(surface_tiles, OverlapTiles):
+                    out["link_fluxes"] = out["tile_fluxes"]
+                    out["tile_fluxes"] = {k: surface_tiles.grid.air_mean(value)
+                                          for k, value in out["link_fluxes"].items()}
                 for key, value in out["tile_fluxes"].items():
                     error = (value.sum(-1) - out[key]).abs()
                     if (
