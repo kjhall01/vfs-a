@@ -51,12 +51,17 @@ def replay(args):
     geography = c.load_geography(args.restart, mesh_sha256=mesh_info["sha256"], xyz=xyz)
     adapter, initial, receiver, template = c.build(cfg, args.source, args.radiation_data, generator_xyz=xyz,
                                                    geography=geography, smoke_no_radiation=args.radiation_data is None)
-    c.check_grid(args.restart, c.grid_coordinates(adapter, initial, receiver, template), c.clock_attrs(adapter))
+    # As in a campaign fork, the checkpoint's generators can reproduce the
+    # same grid with a few ulps of roundoff in the reconstructed metrics.
+    c.check_grid(args.restart, c.grid_coordinates(adapter, initial, receiver, template),
+                 c.clock_attrs(adapter), regenerated_metrics=args.mesh == args.restart)
     payload = c.read_checkpoint(args.restart)
     if args.radiation_data is None:
         payload["air"]["radiation"] = None
     elif payload["air"]["radiation"] is None:
         raise ValueError("supply a radiation-enabled checkpoint for a radiation-on replay")
+    if initial.tke_energy is not None and "tke_energy" not in payload["air"]:
+        payload["air"]["tke_energy"] = torch.zeros_like(initial.tke_energy)
     c.check_state_layout(payload, c.pack(adapter, initial, receiver, template, None, {}))
     payload["ledger"] = {}
     payload.pop("surface_output", None)

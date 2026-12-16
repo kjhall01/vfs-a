@@ -13,7 +13,7 @@ class ExternalWave:
     mean_transport: torch.Tensor
 
 
-def subcycle(mesh, eta, transport, depth, forcing, gravity, dt, max_dt):
+def subcycle(mesh, eta, transport, depth, forcing, gravity, dt, max_dt, *, partition=None):
     """Kick–drift–kick with frozen shared face depth, Q in m²/s and F in m²/s².
 
     H_fast/rho = (sum A*g*eta² + sum dc*dv*Q²/D)/2 on open edges.
@@ -32,7 +32,13 @@ def subcycle(mesh, eta, transport, depth, forcing, gravity, dt, max_dt):
     # Gershgorin bound for -g div(D grad): omega² <= 2 max(row sum).
     conductance = (mesh.dv_edge / mesh.dc_edge)[:, None] * depth
     incident = conductance[mesh.safe_edges_on_cell, 0]
-    rate = (torch.where(mesh.valid_edges_on_cell, incident, 0.).sum(1) / mesh.cell_area).max()
+    rates = torch.where(mesh.valid_edges_on_cell, incident, 0.).sum(1) / mesh.cell_area
+    rate = rates.max() if partition is None else partition.max_owned(rates)
+    if partition is not None:
+        # Initial Q and D come from the synchronized native layer state.
+        # With identical forcing and endpoint heights, both copies of each
+        # edge perform identical kicks. Only the drift needs a halo per step.
+        partition.sync("edge", forcing)
     count = max(1, math.ceil(dt / max_dt), math.ceil(dt * math.sqrt(0.5 * gravity * float(rate)) / 0.95))
     step = dt / count
     eta_sum = 0.5 * eta
@@ -42,6 +48,8 @@ def subcycle(mesh, eta, transport, depth, forcing, gravity, dt, max_dt):
         half = transport + (0.5 * step) * acceleration
         transport_sum = transport_sum + half
         eta = eta - step * mesh.div(half)
+        if partition is not None:
+            partition.sync("cell", eta)
         eta_sum = eta_sum + (0.5 if i == count - 1 else 1.) * eta
         acceleration = forcing - gravity * depth * mesh.grad(eta)
         transport = half + (0.5 * step) * acceleration

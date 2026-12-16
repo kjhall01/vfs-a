@@ -289,9 +289,8 @@ class CampaignConfig:
             raise ValueError("atmosphere_vertical_entropy must be centered, upwind or local_upwind")
         if self.atmosphere_turbulence not in ("am2", "tke"):
             raise ValueError("atmosphere_turbulence must be am2 or tke")
-        if self.atmosphere_turbulence == "tke" and (
-                self.resident_atmosphere or self.resident_coupled or self.dtype != "float64"):
-            raise ValueError("atmospheric TKE requires full-mesh float64 execution")
+        if self.atmosphere_turbulence == "tke" and self.dtype != "float64":
+            raise ValueError("atmospheric TKE requires float64 execution")
         if self.column_remap not in ("minimum_norm", "smooth"):
             raise ValueError("column_remap must be minimum_norm or smooth")
         if self.atmosphere_dynamics_integrator not in ("ssprk3", "ssprk43"):
@@ -301,8 +300,8 @@ class CampaignConfig:
         if self.ocean_dynamics_integrator == "split_explicit":
             if type(self.barotropic_dt) is not int or self.barotropic_dt <= 0:
                 raise ValueError("split_explicit requires positive integer barotropic_dt")
-            if not self.matched_shelf_momentum or self.resident_coupled:
-                raise ValueError("split_explicit requires matched shelf momentum on one global ocean mesh")
+            if not self.matched_shelf_momentum:
+                raise ValueError("split_explicit requires matched shelf momentum")
         elif self.barotropic_dt is not None:
             raise ValueError("barotropic_dt requires split_explicit ocean dynamics")
         if self.gm_kinetic_fraction > 1 or self.backscatter_fraction > 1:

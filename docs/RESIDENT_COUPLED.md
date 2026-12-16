@@ -2,6 +2,27 @@
 
 The campaign option `--resident-coupled --threads 8` starts two Python processes with four PyTorch threads each. Each worker advances its geographic subdomain through atmospheric dynamics, ocean and ice dynamics, mixing, GM/Redi, eddy dissipation, PyAM2.1 column physics, land, runoff, surface exchange and scheduled ALE. The configuration equivalents are `resident_coupled: true` and `threads: 8`. This path currently supports CPU float64, coastal land and ocean on each patch, native-edge ice drag, and seasonal PyAM2.1 radiation with the same SeaEsfRad tables as a serial campaign. GM/Redi uses the shelf operator and ALE uses the partial-cell projection in this mode.
 
+## Split-explicit ocean and prognostic turbulence
+
+The [day-957 preset](../workflows/coupled/earth_shelf_4096_day957_parallel.yaml)
+uses the same mesh for both fluids on one shared-memory host. See the
+[radiation-off replay](../workflows/coupled/CAMPAIGN.md#replay-the-day-957-earth-run)
+for a serial comparison. All these options remain opt-in.
+
+* Each worker contributes its owned cells to the external gravity-wave
+  stability bound. The predictor and both rotation corrections exchange the
+  edge forcing at the start of each pass. Exchanging sea level after every
+  drift gives both copies of each edge the same pressure gradient. No extra
+  halo rings are needed as the number of fast steps increases.
+* Atmospheric TKE follows the bounded mass carrier. Workers agree on the
+  donor step count, exchange the endpoint mass if subcycling, and exchange
+  joules at each donor step. They coordinate the two enthalpy solves and
+  share winds, pressure and mixing rates for shear work.
+* The dynamic ocean convective length uses each local vertical column and
+  the existing ocean mixing exchanges. Restart files retain the native
+  prognostic reservoirs. The fast mode reconstructs its fields from them
+  and the layer state at each ocean step.
+
 ## Choose a local layout
 
 The campaign accepts `--resident-coupled --coupled-workers 4 --threads 8`. The thread count is the total across workers. With these flags each of four processes uses two threads. The worker count defaults to two when resident execution is enabled. The total must be divisible by the worker count. Every patch, including its halo, must contain land and water. The workers use Python's spawn start method.

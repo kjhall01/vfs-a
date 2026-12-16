@@ -10,13 +10,14 @@ from test_coupled_campaign import c, config, source, same_tree
 from vfs.ocean.barotropic import subcycle
 
 
-def test_configuration_requires_fast_step_and_global_matched_mesh(config):
+def test_configuration_requires_fast_step_and_matched_mesh(config):
     cfg = replace(config, partial_cell_layers=True, shelf_redi=True, matched_shelf_momentum=True,
                   ocean_dynamics_integrator="split_explicit", ice_ocean_drag="native_edge", threads=4)
     good = replace(cfg, barotropic_dt=15)
     good.validate()
+    replace(good, resident_coupled=True).validate()
     for change in (dict(barotropic_dt=None), dict(barotropic_dt=-1), dict(matched_shelf_momentum=False),
-                   dict(ocean_dynamics_integrator="ssprk43"), dict(resident_coupled=True)):
+                   dict(ocean_dynamics_integrator="ssprk43")):
         with pytest.raises(ValueError, match="split_explicit|barotropic_dt"):
             replace(good, **change).validate()
 
@@ -39,8 +40,8 @@ def test_shelf_flux_matches_wave_and_restart_replays(config, source, tmp_path):
     sea = replace(sea, coupled=replace(sea.coupled, ocean=replace(sea.coupled.ocean, ocean=moving)))
     waves = []
 
-    def capture(*args):
-        wave = subcycle(*args)
+    def capture(*args, **kwargs):
+        wave = subcycle(*args, **kwargs)
         waves.append(wave)
         return wave
 

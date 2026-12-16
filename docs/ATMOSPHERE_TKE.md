@@ -2,8 +2,10 @@
 
 The coupled driver defaults to `atmosphere_turbulence: am2`. Use
 `--atmosphere-turbulence tke` for the native one-equation experiment. It
-requires float64 and a single full mesh. The resident worker paths do not
-yet exchange the new prognostic. Ordinary CPU threads are supported.
+requires float64. Both the atmosphere-only workers and the
+[coupled CPU workers](RESIDENT_COUPLED.md) exchange the prognostic TKE
+reservoir during advection. With atmosphere-only workers the parent still
+runs the column closure.
 
 ## Restart experiment
 

@@ -13,6 +13,27 @@ from workflows.coupled import campaign as c
 from workflows.pyam21.dynamics import advance_dynamics
 
 
+@torch.no_grad()
+def test_atmosphere_workers_with_tke(source, config):
+    from workflows.pyam21.resident import ResidentAtmosphere
+
+    cfg = replace(config, cells=128, atmosphere_turbulence="tke", atmosphere_vertical_entropy="local_upwind")
+    adapter, air, _, _ = c.build(cfg, source, None, smoke_no_radiation=True)
+    mesh = adapter.model.mesh
+    k = (1 + mesh.cell_xyz[:, :1]) * torch.ones_like(air.tke_energy)
+    u = mesh.edge_xyz[:, :1] * torch.arange(cfg.atmosphere_levels).to(k)
+    air = replace(air, atmosphere=replace(air.atmosphere, u_e=u), tke_energy=k)
+    expected = advance_dynamics(adapter, air, cfg.atmosphere_dt)
+    adapter.resident_atmosphere = ResidentAtmosphere(adapter.model, 2)
+    try:
+        result = advance_dynamics(adapter, air, cfg.atmosphere_dt)
+        assert not torch.equal(result.tke_energy, k)
+        torch.testing.assert_close(result.tke_energy, expected.tke_energy, rtol=2e-12, atol=1e-12)
+        torch.testing.assert_close(result.atmosphere.u_e, expected.atmosphere.u_e, rtol=2e-12, atol=1e-12)
+    finally:
+        adapter.resident_atmosphere.close()
+
+
 @pytest.mark.parametrize("integrator", ["ssprk3", "ssprk43"])
 def test_thermal_workflow(source, config, tmp_path, integrator):
     cfg = replace(config, atmosphere_turbulence="tke", atmosphere_dynamics_integrator=integrator)

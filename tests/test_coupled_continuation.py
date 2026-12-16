@@ -240,6 +240,18 @@ def test_day847_preset_is_opt_in():
             old.column_remap, old.atmosphere_turbulence) == ("centered", "centered", "minimum_norm", "am2")
 
 
+def test_day957_parallel_preset():
+    path = c.ROOT / "workflows/coupled/earth_shelf_4096_day957_parallel.yaml"
+    cfg = c.CampaignConfig(**c.read_config(path)).validate()
+    assert yaml.safe_load(path.read_text())["fork"]["time_seconds"] == 957 * c.DAY
+    assert cfg.resident_coupled and cfg.coupled_workers == 2 and cfg.threads == 4
+    assert (cfg.atmosphere_vertical_momentum, cfg.atmosphere_vertical_entropy,
+            cfg.column_remap, cfg.atmosphere_turbulence) == ("upwind", "local_upwind", "smooth", "tke")
+    assert cfg.ocean_dynamic_convection and cfg.ocean_convective_length_cap_m == 20.
+    assert (cfg.ocean_dynamics_integrator, cfg.ocean_dt, cfg.barotropic_dt) == ("split_explicit", 1200, 150)
+    assert replace(cfg, resident_coupled=False).validate()
+
+
 def test_config_fork_keeps_clock_radiation_and_ledger(config, source, tmp_path):
     from test_coupled_campaign import synthetic
 

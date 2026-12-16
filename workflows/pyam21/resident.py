@@ -211,7 +211,7 @@ def _worker(
         send = (boundary[1], boundary[0], boundary[0], boundary[0], boundary[0])
         control.send(None)
         while (request := control.recv()) is not None:
-            dt, integrator, verify = request
+            dt, integrator, verify, use_tke = request
             state = MoistState(
                 *(v[ids] for v, ids in zip(buffers[:4], field_ids)), patch, column
             )
@@ -236,10 +236,13 @@ def _worker(
                 peer.send(True)
                 peer.recv()
 
-            end, cloud = dynamics_fields(
-                model, state, cloud, dt, integrator, exchange=exchange
+            fields = dynamics_fields(
+                model, state, cloud, dt, integrator, exchange=exchange,
+                tke=buffers[5][c] if use_tke else None,
             )
-            publish(end, cloud, True)
+            publish(fields[0], fields[1], True)
+            if use_tke:
+                buffers[5].index_copy_(0, c[co], fields[2][co])
             control.send(None)
     except (BrokenPipeError, EOFError):
         pass
@@ -273,6 +276,7 @@ class ResidentAtmosphere:
             (mesh.nCells, levels + 1),
             (mesh.nCells, levels + 1, 3),
             (mesh.nCells, levels + 1),
+            (mesh.nCells, levels + 1),  # optional TKE, distinct from donor scratch
             (mesh.nCells, levels + 1, 4),
         ]
         self.buffers = [
@@ -359,12 +363,14 @@ class ResidentAtmosphere:
             self.pipes.clear()
             self.workers.clear()
 
-    def advance(self, state, cloud, dt, integrator, *, observe=None):
+    def advance(self, state, cloud, dt, integrator, *, observe=None, tke=None):
         if state.mesh is not self.mesh or state.column is not self.column:
             raise ValueError("resident step needs its original mesh and column")
         if integrator not in ("ssprk3", "ssprk43"):
             raise ValueError("unknown resident atmosphere integrator")
         fields = (*[getattr(state, k) for k in FIELDS], cloud)
+        if tke is not None:
+            fields += (tke,)
         for value, target in zip(fields, self.buffers):
             if (
                 value.shape != target.shape
@@ -381,7 +387,7 @@ class ResidentAtmosphere:
                 for target, v in zip(self.buffers, fields):
                     target.copy_(v)
                 for p in self.pipes:
-                    p.send((dt, integrator, observe is not None))
+                    p.send((dt, integrator, observe is not None, tke is not None))
 
                 def collect():
                     out = [v.clone() for v in self.buffers[:5]]
@@ -391,7 +397,8 @@ class ResidentAtmosphere:
                     observe(*collect())
                     for p in self.pipes:
                         p.send(True)
-                return collect()
+                output = collect()
+                return output if tke is None else (*output, self.buffers[5].clone())
             except BaseException:
                 self.close()
                 raise

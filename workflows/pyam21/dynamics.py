@@ -20,24 +20,19 @@ def advance_dynamics(adapter, state, dt, *, integrator="ssprk3"):
         raise ValueError("atmosphere dynamics integrator must be ssprk3 or ssprk43")
     adapter.check(state)
     resident = getattr(adapter, "resident_atmosphere", None)
-    if state.tke_energy is not None:
-        if resident is not None or getattr(adapter, "partition", None) is not None:
-            raise ValueError("atmospheric TKE transport needs the full mesh")
-        end, cloud, k = dynamics_fields(
-            model, state.atmosphere, state.cloud_fraction, dt, integrator, tke=state.tke_energy)
-        result = replace(state, atmosphere=end, cloud_fraction=cloud, tke_energy=k)
-        adapter.check(result)
-        return result
+    args = (state.atmosphere, state.cloud_fraction, dt, integrator)
+    options = {} if state.tke_energy is None else {"tke": state.tke_energy}
     if resident is None:
-        end, cloud = dynamics_fields(model, state.atmosphere, state.cloud_fraction, dt, integrator)
+        fields = dynamics_fields(model, *args, **options)
     else:
-        end, cloud = resident.advance(state.atmosphere, state.cloud_fraction, dt, integrator)
-    result = replace(state, atmosphere=end, cloud_fraction=cloud)
+        fields = resident.advance(*args, **options)
+    result = replace(state, atmosphere=fields[0], cloud_fraction=fields[1],
+                     tke_energy=fields[2] if state.tke_energy is not None else None)
     adapter.check(result)
     return result
 
 
-def _advect_tke(energy, graph, dt):
+def _advect_tke(energy, graph, dt, partition=None):
     """Donor transport of extensive joules using the exact CP stage carrier."""
     m, i, j, flux = graph
     m = m.flatten()
@@ -46,14 +41,24 @@ def _advect_tke(energy, graph, dt):
     amount = dt * flux.abs()
     out = torch.zeros_like(m).index_add(0, donor, amount)
     end_mass = m - out + torch.zeros_like(m).index_add(0, receiver, amount)
-    if (end_mass <= 0).any():
+    # Truncated rim cells have incomplete divergence. Only owners determine
+    # the donor Courant number, and all ranks take the same number of steps.
+    ratio = torch.where(end_mass > 0, out / torch.minimum(m, end_mass), torch.inf)
+    peak = float(ratio.max()) if partition is None else partition.max_owned(ratio)
+    if not math.isfinite(peak):
         raise ValueError("nonpositive TKE transport mass")
-    count = max(1, math.ceil(float((out / torch.minimum(m, end_mass)).max()) / 0.9))
+    count = max(1, math.ceil(peak / 0.9))
+    if partition is not None and count > 1:
+        # Intermediate specific energy needs the owner's mass trajectory too.
+        partition.refresh_donor(end_mass[:, None])
     e = energy.flatten()
     for n in range(count):
         specific = e / (m + (n / count) * (end_mass - m))
         incoming = (amount / count) * specific[donor]
         e = (e - (out / count) * specific).index_add(0, receiver, incoming)
+        if partition is not None:
+            # Refresh extensive joules before the next donor step or RK blend.
+            partition.refresh_donor(e[:, None])
     return e.reshape_as(energy)
 
 
@@ -91,7 +96,8 @@ def dynamics_fields(model, initial, cloud, dt, integrator, *, exchange=None, tke
         if exchange is not None:
             exchange(end, amount)
         if energy is not None:
-            energy = _advect_tke(energy, info["carrier_graph"], stage_dt)
+            energy = _advect_tke(energy, info["carrier_graph"], stage_dt,
+                                 getattr(model.transport, "partition", None))
         return end, amount, energy
 
     def blend(a, e0, b, e1):

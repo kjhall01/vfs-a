@@ -10,6 +10,30 @@ prognostic thermal store; its temperature is no longer a prescribed boundary.
 It starts from merged PR #88. This is an initial spin-up experiment: no
 365-day stability or equilibrated-climate result is claimed.
 
+## Replay the day-957 Earth run
+
+The [day-957 preset](earth_shelf_4096_day957_parallel.yaml) retains the
+4,096-cell mesh, 32 air layers, upwind momentum, local entropy transport,
+smooth remap and atmospheric TKE. It adds a split-explicit shelf ocean
+(40 nominal layers, 1,200 s outer step, 150 s fast-step cap) and dynamic
+convective mixing (20 m cap). The two resident CPU processes use two
+threads each. Run from the repository root with the PyAM21 checkout and
+the day-957 checkpoint paths set in the environment.
+
+```bash
+python -m workflows.coupled.campaign \
+  --config workflows/coupled/earth_shelf_4096_day957_parallel.yaml \
+  --source "$PYAM21" --resume "$CHECKPOINT" --output runs/day957-parallel-check \
+  --smoke-no-radiation --stop-after-days 957.25 --verbose
+```
+
+For the single-process control, add `--no-resident-coupled` and use a
+different output directory. Compare changes from the first diagnostics
+row because the fork retains the earlier budget history. Radiation-off
+replays discard the cached radiation. For a radiating run start a fresh
+fork from the original checkpoint with `--radiation-data "$SEA_ESF"`,
+omitting the smoke and stop flags. The preset stops at absolute day 1,095.
+
 ## Fork the day-847 Earth run
 
 The [day-847 preset](earth_shelf_4096_day847_tke.yaml) enables full-column
@@ -18,7 +42,7 @@ reconstruction and native atmospheric TKE. The 4,096-cell run uses 32 air
 layers and 40 nominal ocean layers, 600 s air dynamics, 1,200 s ocean
 dynamics and 2,400 s physics. Radiation and ALE run every 4,800 s.
 The stop is **absolute day 1,095** on the original clock. The preset uses
-CPU float64. Use `--device cuda:0` for a CUDA run. Keep the full mesh for TKE.
+CPU float64. Use `--device cuda:0` for a single-process CUDA run.
 
 From the repository root, supply the PyAM21 checkout and SeaEsf tables.
 The default checkpoint path is `input-data/last_good_restart(6).nc`.
@@ -93,7 +117,7 @@ residual.
 The default `--atmosphere-turbulence am2` retains the existing configuration.
 The optional [native prognostic TKE closure](../../docs/ATMOSPHERE_TKE.md)
 replaces local stable mixing and accounts for its own energy. Use
-`--atmosphere-turbulence tke` with float64 and a full mesh.
+`--atmosphere-turbulence tke` with float64.
 The separate `--atmosphere-vertical-entropy local_upwind` option tapers
 the donor correction to balance work at each pair without wind forcing.
 Either option can be used independently.
@@ -663,13 +687,13 @@ See [CPU workers and halos](../../docs/RESIDENT_COUPLED.md) for process counts, 
 
 ### Experimental split-explicit ocean dynamics
 
-On a global matched-shelf mesh, add these arguments to the ordinary campaign launch.
+On a matched-shelf mesh, add these arguments to the ordinary campaign launch.
 
 ```sh
 --ocean-dynamics-integrator split_explicit --ocean-dt 1200 --barotropic-dt 150
 ```
 
-The same three settings are available in YAML as `ocean_dynamics_integrator`, `ocean_dt` and `barotropic_dt`. The two times are in seconds. Use `resident_coupled: false`, `partial_cell_layers: true`, `shelf_redi: true` and `matched_shelf_momentum: true`. Keep the usual integer cadence relationships between the 3-D step, mixing, mesoscale and physics. Compare with `ssprk43` at a shorter ocean step using the same initial state and explicit mixing and mesoscale cadences.
+The same three settings are available in YAML as `ocean_dynamics_integrator`, `ocean_dt` and `barotropic_dt`. The two times are in seconds. Use `partial_cell_layers: true`, `shelf_redi: true` and `matched_shelf_momentum: true`. Both single-process and resident CPU campaigns support these settings. Keep the usual integer cadence relationships between the 3-D step, mixing, mesoscale and physics. Compare with `ssprk43` at a shorter ocean step using the same initial state and explicit mixing and mesoscale cadences.
 
 The fast variables are sea-level displacement and depth-integrated normal transport per unit edge length. Each outer step freezes the sum of the instantaneous open layer thicknesses on each edge. Its wave Hamiltonian per unit reference density is
 
