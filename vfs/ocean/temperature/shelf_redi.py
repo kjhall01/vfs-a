@@ -8,6 +8,8 @@ remap. GM samples a closed shelf streamfunction at the physical interfaces
 of the prognostic grid. Both exchanges use the model-owned endpoint budget.
 """
 
+from copy import copy
+
 import torch
 
 from vfs.ocean.partial_cells import WetFaces, reference_thickness
@@ -37,18 +39,28 @@ class CoupledShelfRedi:
         self.faces = faces
         self.depth = depth
         self.left, self.right = faces.left, faces.right
+        self.thickness = shelf
+        self.rows = self._rows(model, s, eddy)
+
+    def _after_gm(self, model, state, eddy):
+        """GM changes concentrations at fixed thickness. Only the slopes change."""
+        updated = copy(self)
+        updated.rows = self._rows(model, state.ocean, eddy)
+        return updated
+
+    def _rows(self, model, s, eddy):
         buoyancy = (
             -s.column.gravity
             / s.column.rho0
-            * model.config.anomaly(s.temperature(), s.salinity(), torch.zeros_like(h))
+            * model.config.anomaly(s.temperature(), s.salinity(), torch.zeros_like(s.h))
         )
-        self.rows = ShelfRedi.build(
-            faces,
-            depth,
-            shelf,
+        return ShelfRedi.build(
+            self.faces,
+            self.depth,
+            self.thickness,
             self.project(buoyancy[..., None])[..., 0],
-            mesh.dc_edge,
-            mesh.dv_edge,
+            s.mesh.dc_edge,
+            s.mesh.dv_edge,
             eddy.kappa_redi,
             max_slope=eddy.max_slope,
             min_n2=eddy.min_n2,
@@ -68,7 +80,15 @@ class CoupledShelfRedi:
 
     def apply(self, x):
         q = self.project(x).reshape(-1, x.shape[-1])
-        return (self.rows.weights[..., None] * q[self.rows.owners]).sum(1)
+        if q.device.type != "cpu" or len(self.rows.owners) <= 65536:
+            return (self.rows.weights[..., None] * q[self.rows.owners]).sum(1)
+        # Bound the temporary gather of eight neighbors per wet segment.
+        # Keep each complete stencil together so the reduction order is unchanged.
+        chunks = []
+        for owners, weights in zip(self.rows.owners.split(65536), self.rows.weights.split(65536)):
+            values = q.index_select(0, owners.flatten()).view(*owners.shape, q.shape[1])
+            chunks.append((weights[..., None] * values).sum(1))
+        return torch.cat(chunks)
 
     def transpose(self, flux, *, absolute=False):
         weights = self.rows.weights.abs() if absolute else self.rows.weights
@@ -101,6 +121,10 @@ class CoupledShelfRedi:
         ratio = torch.where(
             ratio < 1, ratio * (1 - 64 * torch.finfo(ratio.dtype).eps), ratio
         )
+        # If all inventories cover their absolute demand, every stencil
+        # minimum is exactly one. Retain the full graph for derivatives.
+        if ratio.device.type == "cpu" and not torch.is_grad_enabled() and (ratio == 1).all():
+            return torch.ones_like(transfer)
         flat = ratio.reshape(-1, ratio.shape[-1])
         allowance = torch.ones_like(flat).scatter_reduce(
             0,
@@ -241,7 +265,7 @@ class ShelfGMRedi(GMRedi):
     def _geometry(self, model, state, *, part="all", metrics=None, gm_diffusivity=None):
         metrics = self._metrics(model, state) if metrics is None else metrics
         if part == "redi":
-            op = CoupledShelfRedi(model, state, self.nominal, self)
+            op = metrics.operator._after_gm(model, state, self)
             return (
                 op.rows.slope,
                 None,

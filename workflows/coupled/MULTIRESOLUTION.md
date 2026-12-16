@@ -2,8 +2,8 @@
 
 The atmosphere and PyAM21 use one spherical Voronoi mesh. The second mesh
 owns ocean, moving ice, snow and land. Both meshes cover the same sphere
-and can be unaligned. The driver uses eager CPU float64 in one process
-with configurable PyTorch threads. The [shared-grid campaign](CAMPAIGN.md)
+and can be unaligned. The driver uses eager CPU float64. By default it
+runs in one process with configurable PyTorch threads. The [shared-grid campaign](CAMPAIGN.md)
 has its own restart format.
 
 ## Run six hours
@@ -60,6 +60,67 @@ python tools/build_earth_geography.py --mesh "$MESH16384" \
   --output "$GEOGRAPHY16384" --min-wet-depth-m 40
 ```
 
+## Parallel ocean and ice
+
+To run the same experiment with two persistent ocean processes, add
+`--resident-coupled --coupled-workers 2 --threads 8 --halo 2` to the command
+above. The equivalent YAML keys are `resident_coupled`, `coupled_workers`,
+`threads` and `halo`. On a shared CPU host, set `OMP_WAIT_POLICY=PASSIVE`
+and `OPENBLAS_NUM_THREADS=1` before launching to limit idle thread activity.
+
+The parent advances the atmosphere on its native grid. Each ocean worker
+advances its geographic patch through ocean, ice and snow dynamics, the
+barotropic subcycles, vertical mixing, GM–Redi and eddy decay. Workers share
+boundary values through the existing halo exchanges. Once per coupling
+interval the parent supplies the full initial water state through a reusable
+shared buffer. Workers read private patch copies, then write back only owned
+cells and edges. The parent does the single PyAM21 exchange, land and runoff,
+phase updates, ALE, diagnostics and output. No halo state enters a restart.
+
+* The thread budget must divide evenly among 2, 4 or 8 workers. With two
+  workers and eight threads, each worker uses three threads while the
+  atmosphere uses two. The parent can use all eight threads after the join.
+  With one thread per worker the atmosphere runs after the ocean finishes.
+* Use the preset's shelf GM–Redi, partial cells and native-edge ice drag.
+  Each patch including its halo needs water. An all-wet patch is valid.
+  Halo width defaults to five rings and must be at least two. Leave
+  `overlap_dynamics`, atmosphere workers and compilation off.
+* `timing.csv` records model seconds and elapsed seconds inside each coupled
+  advance, including shared-buffer copies, synchronization, surface physics
+  and any scheduled ALE. It excludes startup, diagnostics and disk writes.
+  Compare complete scheduling cycles since alternate steps do different work.
+
+### Compare worker layouts
+
+Use one existing checkpoint for all trials. This example needs a host
+with 32 available CPU threads. Trim the list for a smaller allocation.
+Include `--radiation-data "$SEA_ESF"` for a radiating checkpoint.
+
+```bash
+python -m tools.profile_two_grid \
+  --source "$PYAM21" --resume runs/two-grid-smoke/restarts/restart_00007200.nc \
+  --output runs/two-grid-scaling --threads 4 8 16 32 \
+  --coupled-workers 2 4 --halo 2 --warmup 2 --intervals 4
+```
+
+The profiler creates one experiment directory per layout and updates
+`summary.json` after each run. Speedup divides the single-process mean by
+the worker mean at the same thread count. Each field difference lists the
+field path, largest absolute difference and number of elements with
+different bytes. It compares native fields, cached physics, clocks and
+precipitation and evaporation. Inspect each run's `diagnostics.csv` for
+scalar budgets because reduction order can change with the layout.
+
+### Test the slower ocean cadence
+
+For a separate timestep experiment, start a fresh run with `ocean_dt`,
+`mixing_dt` and `mesoscale_dt` all set to 2400 in a copy of the preset.
+Keep `barotropic_dt` at 150. This halves the number of slow dynamics,
+mixing and GM–Redi calls per exchange. With the preset substep counts it
+also doubles the size of individual mixing and eddy substeps. Check carrier
+subdivisions, deferred columns, currents and conservation over the intended
+run conditions before adopting a longer step. The preset stays at 1200 s.
+
 ## Restart on both native meshes
 
 Each fresh directory receives an initial and a final checkpoint. The
@@ -91,9 +152,14 @@ geography, compact soil columns, ocean inventories, ice, snow, atmosphere,
 turbulence, physics memory, radiation cache and alarms, elapsed time,
 last precipitation and evaporation, and the cumulative budget ledger.
 The driver rebuilds the overlap table and checks its fingerprint along
-with the geometry, configuration and clock before continuing. Keep the
-same numerical environment and thread count. Changed meshes require a
-new experiment. Shared-grid checkpoints and analysis snapshots cannot
+with the geometry, configuration and clock before continuing. In-place
+`--restart` requires the same execution settings. A new directory with
+`--resume` may change the four worker and thread settings above. For
+example, add `--no-resident-coupled --threads 4` to replay a worker checkpoint
+in one process. The driver first checks the saved execution fingerprint
+and writes the new layout into the new checkpoint. Keep the numerical
+environment and physical options fixed. Changed meshes require a new
+experiment. Shared-grid checkpoints and analysis snapshots cannot
 serve as two-grid continuation files.
 
 ## What crosses the interface
@@ -169,7 +235,7 @@ the norm of the three-component mismatch divided by radius times the sum
 of absolute native edge impulses on both sides. The relative value measures
 an exchange error, independent of the planet's total angular momentum.
 
-Run `python -m pytest -q tests/test_exchange_grid.py tests/test_multiresolution.py`
+Run `python -m pytest -q tests/test_exchange_grid.py tests/test_multiresolution.py tests/test_two_grid_workers.py`
 with PyAM21 importable for geometry, virtual work, identical-mesh equivalence,
 moving ice, evaporation limits, runoff, energy and bitwise restart checks. The radiation tests use
 synthetic optics. Production SeaEsfRad tables are needed to check actual

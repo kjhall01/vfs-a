@@ -154,7 +154,8 @@ class HorizontalTransport:
             raise ValueError('dt must be finite and positive')
         volume,i,j,flux = graph
         G = float(dt)*flux
-        outgoing = torch.zeros_like(volume).index_add(0,i,G.clamp_min(0)).index_add(0,j,(-G).clamp_min(0))
+        positive, negative = G.clamp_min(0), (-G).clamp_min(0)
+        outgoing = torch.zeros_like(volume).index_add(0,i,positive).index_add(0,j,negative)
         floor = (self.mesh.cell_area[:,None]*torch.full_like(state.h,self.min_thickness)).flatten()
         capacity = self.cfl_safety*(volume-torch.where(volume > 0, floor, 0.))
         exceeded = outgoing > capacity
@@ -181,7 +182,7 @@ class HorizontalTransport:
                 f'max_abs_edge_velocity={float(velocity.abs().max()):.9g}m/s'
             )
         remaining = volume-outgoing
-        incoming = torch.zeros_like(volume).index_add(0,j,G.clamp_min(0)).index_add(0,i,(-G).clamp_min(0))
+        incoming = torch.zeros_like(volume).index_add(0,j,positive).index_add(0,i,negative)
         new_volume = remaining+incoming
         fields = [state.temp_h[...,None],state.salt_h[...,None]]
         if tracer_h is None:
@@ -191,8 +192,7 @@ class HorizontalTransport:
         contents = torch.cat(fields,-1)
         divisor = torch.where(state.h > 0, state.h, 1.)
         q = (contents/divisor[...,None]).reshape(volume.numel(),-1)
-        qi, qj = q[i], q[j]
-        positive, negative = G.clamp_min(0), (-G).clamp_min(0)
+        qi, qj = q.index_select(0, i), q.index_select(0, j)
         donor = torch.where((G >= 0)[:,None],qi,qj)
         centered = .5*(qi+qj)
         low_flux, high_flux = G[:,None]*donor, G[:,None]*centered
@@ -238,13 +238,17 @@ class HorizontalTransport:
             integrated_flux = low_flux
         else:
             anti = high_flux-low_flux
-            plus = torch.zeros_like(low).index_add(0,j,anti.clamp_min(0)).index_add(0,i,(-anti).clamp_min(0))
-            minus = torch.zeros_like(low).index_add(0,i,anti.clamp_min(0)).index_add(0,j,(-anti).clamp_min(0))
+            gain, loss = anti.clamp_min(0), (-anti).clamp_min(0)
+            plus = torch.zeros_like(low).index_add(0,j,gain).index_add(0,i,loss)
+            minus = torch.zeros_like(low).index_add(0,i,gain).index_add(0,j,loss)
+            del gain, loss
             def ratio(budget,demand):
                 denominator = torch.where(demand > 0,demand,torch.ones_like(demand))
                 return torch.where(demand > 0,budget.clamp_min(0)/denominator,torch.ones_like(demand)).clamp(max=1)
             rp, rm = ratio(upper-low,plus),ratio(low-lower,minus)
-            beta = torch.where(anti >= 0,torch.minimum(rm[i],rp[j]),torch.minimum(rp[i],rm[j]))
+            beta = torch.where(anti >= 0,
+                               torch.minimum(rm.index_select(0, i), rp.index_select(0, j)),
+                               torch.minimum(rp.index_select(0, i), rm.index_select(0, j)))
             beta = torch.where(beta < 1,beta*(1-64*torch.finfo(q.dtype).eps),beta)
             del plus, minus, rp, rm
             trace_change = (1-beta)*(donor-centered)

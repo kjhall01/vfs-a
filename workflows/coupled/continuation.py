@@ -183,6 +183,7 @@ def archive_previous_output(directory, seconds, fields, *, two_grid=False):
 
     if two_grid:
         retain_csv("exchange.csv")
+        retain_csv("timing.csv")
     fields, csv_last = retain_csv("diagnostics.csv", fields)
     nc_path = directory / "diagnostics.nc"
     nc_last = None

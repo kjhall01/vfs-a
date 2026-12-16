@@ -119,7 +119,14 @@ class LaggedClosure(PathWorkClosure):
         add=lambda f:torch.cat((f,zero),-1)+torch.cat((zero,f),-1)
         he=mesh.cell_to_edge(h);mechanical=energy.base.mechanical
         metric=mechanical.metric(physical)
-        allocate=lambda e:h*mechanical.interpolation_transpose(mesh,e/nonzero_divisor(he))
+        # Geometry is fixed throughout the predictor and all funding retries.
+        den_he = nonzero_divisor(he)
+        allocate=lambda e:h*mechanical.interpolation_transpose(mesh,e/den_he)
+        interface = (h[:, 1:] > 0) & (h[:, :-1] > 0)
+        solve_metric = metric
+        if ocean.domain is not None:
+            edges = ocean.domain.layer_edge_mask(state.u_e).bool() & (metric > 0)
+            solve_metric = torch.where(edges, metric, 1.)
         workbuf=self._workspace(ocean,physical)
         parts=workbuf.parts if workbuf else lambda p:thermal_parts(ocean,p)
         psi0,ref0=parts(physical)
@@ -162,12 +169,9 @@ class LaggedClosure(PathWorkClosure):
             else:
                 g=.5*(km[:,:-1]+km[:,1:])/nonzero_divisor(layer_spacing)
                 eg=edge_measure*.5*(ek[:,:-1]+ek[:,1:])/nonzero_divisor(.5*(he[:,:-1]+he[:,1:]))
-            interface = (h[:, 1:] > 0) & (h[:, :-1] > 0)
             g = g * interface
             if ocean.domain is not None:
-                edges = ocean.domain.layer_edge_mask(state.u_e).bool() & (metric > 0)
                 eg = eg * edges[:, :-1] * edges[:, 1:]
-            solve_metric = metric if ocean.domain is None else torch.where(edges.bool(), metric, 1.)
             u=diffuse(state.u_e,solve_metric,eg,dt)
             if ocean.domain is not None:
                 u = torch.where(edges, u, 0.)

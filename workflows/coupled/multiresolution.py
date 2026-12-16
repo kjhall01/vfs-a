@@ -1,4 +1,4 @@
-"""Serial atmosphere and ocean/ice/land experiment with independent native meshes."""
+"""Coupled atmosphere and ocean/ice/land experiment with independent native meshes."""
 import argparse
 from contextlib import ExitStack
 import csv
@@ -19,7 +19,11 @@ def main(argv=None):
     p.add_argument("--source", type=Path, required=True, help="PyAM21 checkout")
     p.add_argument("--output", type=Path, required=True, help="Experiment directory")
     p.add_argument("--steps", type=int, required=True, help="Additional whole physics intervals")
-    p.add_argument("--threads", type=int)
+    p.add_argument("--threads", type=int, help="Total CPU thread budget")
+    p.add_argument("--resident-coupled", action=argparse.BooleanOptionalAction, default=None,
+                   help="Run fine-grid ocean and ice dynamics on persistent CPU patches")
+    p.add_argument("--coupled-workers", type=int, choices=(2, 4, 8))
+    p.add_argument("--halo", type=int, help="Surface halo width in cells (minimum 2)")
     p.add_argument("--mesh", type=Path, help="Atmospheric generators only")
     fine = p.add_mutually_exclusive_group()
     fine.add_argument("--ocean-mesh", type=Path, help="Surface generators only")
@@ -68,8 +72,12 @@ def run(args, p, stack):
         p.error("restart radiation mode must match the checkpoint")
 
     cfg = c.CampaignConfig(**settings)
-    if args.threads is not None:
-        cfg = replace(cfg, threads=args.threads)
+    overrides = ("threads", "resident_coupled", "coupled_workers", "halo")
+    cfg = replace(cfg, **{k: getattr(args, k) for k in overrides if getattr(args, k) is not None})
+    if not cfg.resident_coupled and (args.halo is not None or args.coupled_workers is not None):
+        p.error("--halo and --coupled-workers require resident_coupled")
+    if cfg.resident_coupled and not cfg.shelf_redi:
+        p.error("two-grid workers require shelf_redi")
     cfg.validate()
     torch.set_num_threads(cfg.threads)
     iterations = saved.get("iterations", cfg.lloyd_iterations)
@@ -104,15 +112,31 @@ def run(args, p, stack):
     adapter.campaign_mesh_sha256 = air_hash
     adapter.ocean_mesh_sha256 = digest
     grid = receiver.exchange_grid
-    identity = c.fingerprint(cfg, adapter, args.smoke_no_radiation, air_hash)
-    coords = restart.restart_grid(adapter, air, receiver, sea, cfg, xyz, points, iterations)
+    # Only a new output directory can change the execution layout. First
+    # authenticate the checkpoint using its original layout and every current
+    # physical setting. The new run then records its own complete fingerprint.
+    original = cfg
+    if args.resume and not args.restart:
+        original = replace(cfg, **{key: saved["config"][key] for key in overrides})
+    identity = c.fingerprint(original, adapter, args.smoke_no_radiation, air_hash)
+    coords = restart.restart_grid(adapter, air, receiver, sea, original, xyz, points, iterations)
     if args.resume:
         air, sea, ledger, last = restart.restore(
-            args.resume, coords, identity, adapter, air, receiver, sea, cfg)
+            args.resume, coords, identity, adapter, air, receiver, sea, original)
+        if original != cfg:
+            identity = c.fingerprint(cfg, adapter, args.smoke_no_radiation, air_hash)
+            coords = restart.restart_grid(adapter, air, receiver, sea, cfg, xyz, points, iterations)
     else:
         ledger, last = c.initial_ledger(adapter, air, receiver, sea), None
     if args.smoke_no_radiation and air.time_seconds + args.steps * cfg.physics_dt > c.DAY:
         p.error("radiation-off smoke is limited to one simulated day including prior steps")
+
+    workers = None
+    if cfg.resident_coupled:
+        from .ocean_workers import ocean_workers
+        workers = stack.enter_context(ocean_workers(receiver, sea, cfg))
+        print(f"{cfg.coupled_workers} ocean workers, {cfg.threads} total threads, "
+              f"{workers.air_threads} concurrent atmosphere threads, halo {cfg.halo}", flush=True)
 
     root = args.output
     row = c.diagnostics(adapter, air, receiver, sea, ledger, cfg)
@@ -146,7 +170,11 @@ def run(args, p, stack):
     snapshot(root, adapter, air, receiver, sea, last_flux=last)
     c.atomic_json(root / "status.json", dict(status="running", latest=row))
     with ((root / "diagnostics.csv").open("a", newline="") as stream,
-          (root / "exchange.csv").open("a", newline="") as transfers):
+          (root / "exchange.csv").open("a", newline="") as transfers,
+          (root / "timing.csv").open("a", newline="") as timings):
+        timing = csv.writer(timings)
+        if not timings.tell():
+            timing.writerow(["seconds", "advance_wall_s", "threads", "ocean_workers", "halo"])
         writer = csv.DictWriter(stream, fieldnames=fields)
         if not stream.tell():
             writer.writeheader()
@@ -157,8 +185,12 @@ def run(args, p, stack):
             start = time.monotonic()
             amounts, exchange = {}, {}
             air, sea, report = c.advance(adapter, air, receiver, sea, cfg.physics_dt, cfg,
-                                          surface_amounts=amounts, exchange_fields=exchange)
+                                          surface_amounts=amounts, exchange_fields=exchange,
+                                          ocean_workers=workers)
             elapsed = time.monotonic() - start
+            timing.writerow([air.time_seconds, elapsed, cfg.threads,
+                             cfg.coupled_workers if workers else 0, cfg.halo if workers else 0])
+            timings.flush()
             last = dict(amounts, dt=cfg.physics_dt)
             budget = {k: float(v) for k, v in exchange["exchange_budget"].items()}
             if step == 1:

@@ -31,7 +31,12 @@ class Rows:
 
 
 def coupled_patches(adapter, catchment, workers, *, halo=DEFAULT_HALO_RINGS):
-    mesh = adapter.model.mesh
+    return surface_patches(adapter.mapping.wind, catchment.land, workers, halo=halo)
+
+
+def surface_patches(wind, land, workers, *, halo):
+    """Cut a native mesh, preserving the full-grid edge and wind reconstructions."""
+    mesh = wind.mesh
     if workers not in (2, 4, 8) or workers > mesh.nCells:
         raise ValueError("choose 2, 4, or 8 workers, with at least one cell per worker")
     # Bisect by latitude, then along perpendicular equatorial axes.
@@ -56,7 +61,7 @@ def coupled_patches(adapter, catchment, workers, *, halo=DEFAULT_HALO_RINGS):
                     "cell_rec_w2", "cell_edge_area", "nEdgesOnCell"):
             setattr(patch, key, getattr(mesh, key)[cells])
         patch.cell_edge_area_masked = patch.cell_edge_area * patch.valid_edges_on_cell
-        patch.patch_wind_coefficients = adapter.mapping.coefficients[cells] * patch.valid_edges_on_cell[..., None]
+        patch.patch_wind_coefficients = wind.coefficients[cells] * patch.valid_edges_on_cell[..., None]
         for key in ("edge_normal", "edge_xyz", "edge_tangent"):
             setattr(patch, key, getattr(mesh, key)[edges])
         patch.radius, patch.maxEdges = mesh.radius, mesh.maxEdges
@@ -66,7 +71,6 @@ def coupled_patches(adapter, catchment, workers, *, halo=DEFAULT_HALO_RINGS):
         st = ei[mesh.safe_tan_stencil[edges]]
         patch.safe_tan_stencil = st.clamp_min(0)
         patch.tan_weights_masked = mesh.tan_weights_masked[edges] * (st >= 0)
-        land = catchment.land
         land_rows = (land.long().cumsum(0) - 1)[cells[land[cells]]]
         wet_rows = ((~land).long().cumsum(0) - 1)[cells[~land[cells]]]
         layouts.append(dict(cell=(cells, co), edge=(edges, eo),
@@ -87,13 +91,15 @@ def coupled_patches(adapter, catchment, workers, *, halo=DEFAULT_HALO_RINGS):
     return parts, owners
 
 
-def map_state(tree, function, path=()):
+def map_state(tree, function, path=(), *, target=None):
+    """Map each tensor by native staggering, optionally into a matching tree."""
     if isinstance(tree, dict):
-        return {k: map_state(v, function, path + (k,)) for k, v in tree.items()}
+        return {k: map_state(v, function, path + (k,), target=None if target is None else target[k])
+                for k, v in tree.items()}
     if isinstance(tree, torch.Tensor):
         kind = ("land" if path[0] == "land" else
                 "edge" if path[-1] in ("velocity", "u_e") else "cell")
-        return function(kind, tree)
+        return function(kind, tree) if target is None else function(kind, tree, target)
     return tree
 
 
@@ -101,18 +107,19 @@ class CoupledPartition:
     """One worker owns its native atmosphere, ocean, ice, land and column memory."""
     def __init__(self, rank, exchange, rows, counts, adapter, receiver, runoff, shelf):
         self.rank, self.exchange, self.rows, self.counts = rank, exchange, rows, counts
-        self.model = adapter.model
         self.cells, self.owned = rows["cell"].ids, rows["cell"].owned
         self.edges, self.edge_owned = rows["edge"].ids, rows["edge"].owned
-        self.levels = len(self.model.column.B_interface)
         self.shelf = shelf
-        self.model.transport.partition = self
-        adapter.resident_atmosphere = self
-        adapter.partition = self
+        if adapter is not None:
+            self.model = adapter.model
+            self.levels = len(self.model.column.B_interface)
+            self.model.transport.partition = self
+            adapter.resident_atmosphere = self
+            adapter.partition = self
+            receiver.land_surface.partition = self
         receiver.partition = self
         receiver.H.model.ocean.partition = self
         self.runoff_route = runoff
-        receiver.land_surface.partition = self
         receiver.snow.partition = self
         receiver.snow.coupled.partition = self
 

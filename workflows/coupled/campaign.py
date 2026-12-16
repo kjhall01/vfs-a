@@ -240,7 +240,7 @@ class CampaignConfig:
             if torch.device(self.device).type != "cpu" or self.threads < self.coupled_workers or self.threads % self.coupled_workers:
                 raise ValueError("resident_coupled requires a total CPU thread count divisible by coupled_workers")
             if self.resident_atmosphere or self.continuity_halo or self.overlap_dynamics:
-                raise ValueError("resident_coupled owns atmosphere and ocean execution on each worker")
+                raise ValueError("resident_coupled manages its own dynamics scheduling")
             if self.ale_remap and not self.partial_cell_layers:
                 raise ValueError("resident ALE requires the coordinated partial-cell projection")
             if self.ice_ocean_drag != "native_edge" or (self.gm_redi and not self.shelf_redi):
@@ -599,6 +599,79 @@ def load_geography(path, *, mesh_sha256=None, xyz=None):
     return {k: fields[k] for k in ("land", "height_m", "depth_m")}
 
 
+def build_water(config, mesh, domain):
+    """Construct the ocean, ice and snow operators and their native state template."""
+    device, dtype = mesh.cell_area.device, mesh.cell_area.dtype
+    column_options = dict(total_depth=config.ocean_depth_m)
+    if domain is not None:
+        depths = domain.depth[:, 0]
+        column_options = dict(total_depth=depths, rest_thickness=rest_thickness(config),
+                              partial_cells=config.partial_cell_layers)
+    with initialization_dtype(torch.float64):
+        column = OceanColumn(
+            config.ocean_levels, gravity=9.8, **column_options
+        ).to(device=device, dtype=dtype)
+    model = RoquetOcean(
+        mesh,
+        column,
+        domain=domain,
+        closure=RoquetMixing(config.mixing_length_m, substeps=config.mixing_substeps,
+                            dynamic_convection=config.ocean_dynamic_convection,
+                            convective_length_cap_m=config.ocean_convective_length_cap_m,
+                            budget_rtol=mixing_budget_rtol(dtype)),
+        backscatter=(
+            EddyBackscatter(
+                config.backscatter_viscosity_m2_s,
+                config.backscatter_days * DAY,
+                config.backscatter_fraction,
+                config.biharmonic_viscosity_m4_s,
+            )
+            if config.backscatter
+            else None
+        ),
+    )
+    if config.shelf_redi:
+        from vfs.ocean.temperature.shelf_transport import ShelfTemperatureOcean
+        model.dynamics = ShelfTemperatureOcean(model.ocean, ct_limiter=config.ocean_ct_limiter)
+        if config.matched_shelf_momentum:
+            install_opening_momentum(model)
+    dz = rest_thickness(config).to(mesh.cell_area)
+    h = dz[None].expand(mesh.nCells, -1).clone()
+    if config.partial_cell_layers:
+        h = column.layer_reference.clone()
+    elif domain is not None:
+        h = (h / dz.sum()) * depths[:, None]
+    z = h.cumsum(-1) - h / 2
+    sinlat = mesh.cell_xyz[:, 2]
+    sst = (28 - 37 * sinlat.square()).clamp_min(-0.054 * 34.0)
+    deep = torch.minimum(sst, torch.full_like(sst, 2.0))
+    ct = deep[:, None] + (sst - deep)[:, None] * torch.exp(-(z - z[:, :1]) / 250.0)
+    ocean = model.state(
+        u_e=h.new_zeros(mesh.nEdges, config.ocean_levels),
+        h=h,
+        conservative_temperature=ct,
+        absolute_salinity=torch.full_like(h, 34.0),
+        tracer=torch.ones_like(h)[..., None],
+        tke=1e-4 if domain is None else 1e-4 * domain.wet_cell[:, None],
+        eddy_energy=config.eddy_initial_energy_J_kg,
+    )
+    # Smooth polar ice cap, with no prescribed velocity or ongoing restoring.
+    cover = ((sinlat.abs() - 0.90) / 0.08).clamp(0, 0.7)
+    if domain is not None:
+        cover = domain.apply_cell(cover)
+    area = cover[:, None] * cover.new_tensor([0.8, 0.2])
+    ice = CategoryIce(
+        area, area * area.new_tensor([0.3, 1.0]), area.new_zeros(mesh.nEdges, 1)
+    )
+    owner = ThermalSnowOceanIce(OceanIce(
+        model, drag_scheme=config.ice_ocean_drag,
+        bottom_drag_coefficient=config.ocean_bottom_drag_coefficient,
+    ))
+    bare = SnowState(RidgingState(ocean, ice), torch.zeros_like(area))
+    sea = owner.initialize(bare, config.ice_temperature_K)
+    return owner, sea
+
+
 def build(
     config, source, radiation_data, *, smoke_no_radiation=False, generator_xyz=None, geography=None, island=False,
     mesh=None, ocean_mesh=None,
@@ -607,8 +680,8 @@ def build(
     if ocean_mesh is not None:
         from vfs.geometry.exchange_grid import ExchangeGrid
         if (config.device != "cpu" or config.dtype != "float64" or config.compile
-                or config.resident_coupled or config.resident_atmosphere or config.continuity_halo):
-            raise ValueError("two-grid exchange requires serial eager CPU float64 execution")
+                or config.resident_atmosphere or config.continuity_halo):
+            raise ValueError("two-grid exchange requires eager CPU float64 with a serial atmosphere")
     device = resolve_device(config.device)
     dtype = validate_precision(device, config.dtype)
     if radiation_data is None and not smoke_no_radiation:
@@ -692,14 +765,11 @@ def build(
     torch.set_num_threads(config.threads)
     mesh = adapter.model.mesh if ocean_mesh is None else ocean_mesh
     domain = None
-    column_options = dict(total_depth=config.ocean_depth_m)
     if ocean_mesh is not None and config.shelf_redi and height is None:
         # The split-explicit solver uses opening metrics, also for a flat
         # all-wet bed. No fictitious land or catchment is needed.
         depths = torch.full_like(mesh.cell_area, config.ocean_depth_m)
         domain = OceanDomain.global_ocean(mesh, depth=depths)
-        column_options = dict(total_depth=depths, rest_thickness=rest_thickness(config),
-                              partial_cells=config.partial_cell_layers)
     elif height is not None:
         if island:
             land = (adapter.model.column.phi_s if surface_height is None else surface_height) > 0
@@ -709,71 +779,8 @@ def build(
         if not island:
             depths[~land] = torch.as_tensor(depth[~mask], dtype=dtype, device=device)
         domain = OceanDomain(mesh, ~land, depth=depths).to(device=device, dtype=dtype)
-        column_options = dict(total_depth=depths, rest_thickness=rest_thickness(config),
-                              partial_cells=config.partial_cell_layers)
-    with initialization_dtype(torch.float64):
-        column = OceanColumn(
-            config.ocean_levels, gravity=9.8, **column_options
-        ).to(device=device, dtype=dtype)
-    model = RoquetOcean(
-        mesh,
-        column,
-        domain=domain,
-        closure=RoquetMixing(config.mixing_length_m, substeps=config.mixing_substeps,
-                            dynamic_convection=config.ocean_dynamic_convection,
-                            convective_length_cap_m=config.ocean_convective_length_cap_m,
-                            budget_rtol=mixing_budget_rtol(dtype)),
-        backscatter=(
-            EddyBackscatter(
-                config.backscatter_viscosity_m2_s,
-                config.backscatter_days * DAY,
-                config.backscatter_fraction,
-                config.biharmonic_viscosity_m4_s,
-            )
-            if config.backscatter
-            else None
-        ),
-    )
-    if config.shelf_redi:
-        from vfs.ocean.temperature.shelf_transport import ShelfTemperatureOcean
-        model.dynamics = ShelfTemperatureOcean(model.ocean, ct_limiter=config.ocean_ct_limiter)
-        if config.matched_shelf_momentum:
-            install_opening_momentum(model)
-    dz = rest_thickness(config).to(mesh.cell_area)
-    adapter.campaign_ocean_thickness = dz
-    h = dz[None].expand(mesh.nCells, -1).clone()
-    if config.partial_cell_layers:
-        h = column.layer_reference.clone()
-    elif domain is not None:
-        h = (h / dz.sum()) * depths[:, None]
-    z = h.cumsum(-1) - h / 2
-    sinlat = mesh.cell_xyz[:, 2]
-    sst = (28 - 37 * sinlat.square()).clamp_min(-0.054 * 34.0)
-    deep = torch.minimum(sst, torch.full_like(sst, 2.0))
-    ct = deep[:, None] + (sst - deep)[:, None] * torch.exp(-(z - z[:, :1]) / 250.0)
-    ocean = model.state(
-        u_e=h.new_zeros(mesh.nEdges, config.ocean_levels),
-        h=h,
-        conservative_temperature=ct,
-        absolute_salinity=torch.full_like(h, 34.0),
-        tracer=torch.ones_like(h)[..., None],
-        tke=1e-4 if domain is None else 1e-4 * domain.wet_cell[:, None],
-        eddy_energy=config.eddy_initial_energy_J_kg,
-    )
-    # Smooth polar ice cap, with no prescribed velocity or ongoing restoring.
-    cover = ((sinlat.abs() - 0.90) / 0.08).clamp(0, 0.7)
-    if domain is not None:
-        cover = domain.apply_cell(cover)
-    area = cover[:, None] * cover.new_tensor([0.8, 0.2])
-    ice = CategoryIce(
-        area, area * area.new_tensor([0.3, 1.0]), area.new_zeros(mesh.nEdges, 1)
-    )
-    owner = ThermalSnowOceanIce(OceanIce(
-        model, drag_scheme=config.ice_ocean_drag,
-        bottom_drag_coefficient=config.ocean_bottom_drag_coefficient,
-    ))
-    bare = SnowState(RidgingState(ocean, ice), torch.zeros_like(area))
-    sea = owner.initialize(bare, config.ice_temperature_K)
+    owner, sea = build_water(config, mesh, domain)
+    adapter.campaign_ocean_thickness = rest_thickness(config).to(mesh.cell_area)
     receiver = ThermalIceReceiver(owner)
     if height is not None:
         receiver = CoastalReceiver(owner, adapter, land, height_m=surface_height)
@@ -809,7 +816,7 @@ def build(
             bottom="absorb",
         )
     # Equilibrate the liquidus and latent/sensible storage without external heat.
-    sea, _, _ = owner.phase_step(sea, 1, torch.zeros_like(area[:, :1]))
+    sea, _, _ = owner.phase_step(sea, 1, torch.zeros_like(sea.snow_mass[:, :1]))
     configure_compilation(adapter, receiver, enabled=config.compile,
                           fixed_mesh_transport=config.fixed_mesh_transport)
     if config.resident_atmosphere:
@@ -910,15 +917,23 @@ def interface_vapor_totals(area, correction):
                 interface_vapor_correction_kg_m2=float((area[cells] * correction["vapor_added_kg_m2"]).sum() / area.sum()))
 
 
-def advance(adapter, air, receiver, sea, dt, config, *, trace=None, surface_amounts=None, exchange_fields=None):
+def advance(adapter, air, receiver, sea, dt, config, *, trace=None, surface_amounts=None,
+            exchange_fields=None, ocean_workers=None):
     """Join the independent dynamics advances before the atomic surface exchange."""
+    if config.resident_coupled and hasattr(receiver, "exchange_grid") and ocean_workers is None:
+        raise ValueError("two-grid resident_coupled requires an active ocean worker group")
     if trace is not None:
         trace.begin(adapter, air, receiver, sea)
     # Energy traces observe a serial sequence of whole coupled states. Keep
     # autograd and autocast calls on their calling thread as well.
     overlap = (config.overlap_dynamics and trace is None and not torch.is_grad_enabled()
                and not torch.is_autocast_enabled("cpu"))
-    if overlap:
+    if ocean_workers is not None:
+        if trace is not None or torch.is_grad_enabled() or torch.is_autocast_enabled("cpu"):
+            raise ValueError("ocean workers require no-grad CPU execution without tracing or autocast")
+        evolved, (water, external, ocean_report) = ocean_workers.advance(
+            sea, dt, lambda: _advance_air(adapter, air, receiver, sea, dt, config, None))
+    elif overlap:
         inference = torch.is_inference_mode_enabled()
 
         def advance_air_worker():
@@ -1236,25 +1251,46 @@ def fingerprint(config, adapter, smoke_no_radiation, mesh_sha256=None):
 
 def pack(adapter, air, receiver, sea, identity, ledger):
     receiver.snow.check(sea)
-    s = sea.coupled.ocean.ocean
     return dict(
         **({"land": {k: v.clone() for k, v in vars(sea.land).items()}} if sea.land is not None else {}),
         schema=1,
         fingerprint=identity,
         air=adapter.pack(air),
         ledger=copy_tree(ledger),
+        **copy_tree(water_fields(sea)),
+    )
+
+
+def water_fields(sea):
+    """Native prognostic tensors, excluding the separately advanced land columns."""
+    s = sea.coupled.ocean.ocean
+    return dict(
         ocean={
-            k: getattr(s, k).clone()
+            k: getattr(s, k)
             for k in ("u_e", "h", "temp_h", "salt_h", "tracer_h")
         },
-        tke_h=sea.coupled.ocean.tke_h.clone(),
-        eddy_h=sea.coupled.ocean.eddy_h.clone(),
+        tke_h=sea.coupled.ocean.tke_h,
+        eddy_h=sea.coupled.ocean.eddy_h,
         ice={
-            k: getattr(sea.coupled.ice, k).clone()
+            k: getattr(sea.coupled.ice, k)
             for k in ("area", "volume", "velocity")
         },
-        snow_mass=sea.snow_mass.clone(),
-        cold_content=sea.cold_content.clone(),
+        snow_mass=sea.snow_mass,
+        cold_content=sea.cold_content,
+    )
+
+
+def with_water_fields(template, p, model=None):
+    """Attach native tensors. Enforce the opening mask only when reading a checkpoint."""
+    physical = template.coupled.ocean.ocean.with_tensors(**p["ocean"])
+    if model is not None and getattr(model.dynamics, "matched_openings", False):
+        u = model.energy.base.mechanical.velocity(physical)
+        physical = physical.with_tensors(u, physical.h, physical.temp_h, physical.salt_h, physical.tracer_h)
+    ocean = replace(
+        template.coupled.ocean, ocean=physical, tke_h=p["tke_h"], eddy_h=p["eddy_h"]
+    )
+    return ThermalIceState(
+        RidgingState(ocean, CategoryIce(**p["ice"])), p["snow_mass"], p["cold_content"], land=template.land
     )
 
 
@@ -1264,17 +1300,7 @@ def unpack(payload, adapter, receiver, template, identity, *, verified_grid=Fals
         raise ValueError("campaign restart schema or configuration does not match")
     p = copy_tree(payload, device=adapter.model.mesh.cell_area.device)
     air = adapter.unpack(p["air"], verified_grid=verified_grid)
-    physical = template.coupled.ocean.ocean.with_tensors(**p["ocean"])
-    model = receiver.H.model
-    if getattr(model.dynamics, "matched_openings", False):
-        u = model.energy.base.mechanical.velocity(physical)
-        physical = physical.with_tensors(u, physical.h, physical.temp_h, physical.salt_h, physical.tracer_h)
-    ocean = replace(
-        template.coupled.ocean, ocean=physical, tke_h=p["tke_h"], eddy_h=p["eddy_h"]
-    )
-    sea = ThermalIceState(
-        RidgingState(ocean, CategoryIce(**p["ice"])), p["snow_mass"], p["cold_content"]
-    )
+    sea = with_water_fields(template, p, receiver.H.model)
     if template.land is not None:
         land = LandState(**p["land"])
         receiver.land_surface.column.check(land)

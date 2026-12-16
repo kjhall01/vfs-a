@@ -401,3 +401,25 @@ def test_gm_vertical_return_of_closed_shelf_loops(config, source):
     torch.testing.assert_close(down, reference, atol=1e-13 * float(scale), rtol=1e-14)
     from vfs.ocean.transport import divergence
     assert divergence(i,j,carrier,state.eddy_h.numel()).abs().max() < 1e-13 * scale
+
+
+def test_chunked_shelf_gradient_preserves_full_stencil(config, source):
+    cfg = replace(config, shelf_redi=True, ocean_levels=6)
+    _, _, receiver, sea = c.build(cfg, source, None, island=True, smoke_no_radiation=True)
+    state = sea.coupled.ocean
+    model = receiver.H.model
+    eddy = c.gm_redi_operator(cfg)
+    op = CoupledShelfRedi(model, state, c.rest_thickness(cfg), eddy)
+    # More than one block including a partial tail. Check all tracer
+    # components and the transpose gradient against one full gather.
+    repeats = 1 + 65536 // len(op.rows.owners)
+    owners = op.rows.owners.repeat(repeats, 1)
+    weights = op.rows.weights.repeat(repeats, 1)
+    op.rows = replace(op.rows, owners=owners, weights=weights)
+    x = torch.randn(*state.ocean.h.shape, 5, dtype=torch.float64, requires_grad=True)
+    full = (weights[..., None] * op.project(x).reshape(-1, 5)[owners]).sum(1)
+    result = op.apply(x)
+    torch.testing.assert_close(result, full, rtol=0, atol=0)
+    seed = torch.randn_like(full)
+    torch.testing.assert_close(torch.autograd.grad(result, x, seed)[0],
+                               torch.autograd.grad(full, x, seed)[0], rtol=1e-11, atol=1e-14)

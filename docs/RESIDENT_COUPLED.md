@@ -1,5 +1,9 @@
 # Coupled intervals on resident CPU workers
 
+This guide describes the shared-grid driver. For separate atmosphere and
+ocean meshes, see [parallel ocean and ice](../workflows/coupled/MULTIRESOLUTION.md#parallel-ocean-and-ice)
+for thread allocation, the exchange boundary and the scaling profiler.
+
 The campaign option `--resident-coupled --threads 8` starts two Python processes with four PyTorch threads each. Each worker advances its geographic subdomain through atmospheric dynamics, ocean and ice dynamics, mixing, GM/Redi, eddy dissipation, PyAM2.1 column physics, land, runoff, surface exchange and scheduled ALE. The configuration equivalents are `resident_coupled: true` and `threads: 8`. This path currently supports CPU float64, coastal land and ocean on each patch, native-edge ice drag, and seasonal PyAM2.1 radiation with the same SeaEsfRad tables as a serial campaign. GM/Redi uses the shelf operator and ALE uses the partial-cell projection in this mode.
 
 ## Split-explicit ocean and prognostic turbulence
