@@ -146,6 +146,7 @@ class _Collective:
 @dataclass(frozen=True)
 class _TransportSettings:
     vertical_momentum: str
+    vertical_entropy: str
     vapor_floor: float
     dry_floor: float
     gravity: float
@@ -175,7 +176,8 @@ def _worker(
         model = MoistAtmosphere(
             patch,
             column,
-            stepper=BoundedSSPRK3(vertical_momentum=settings.vertical_momentum),
+            stepper=BoundedSSPRK3(vertical_momentum=settings.vertical_momentum,
+                                  vertical_entropy=settings.vertical_entropy),
         )
         model.transport.vapor_floor = settings.vapor_floor
         model.transport.dry_floor = settings.dry_floor
@@ -302,6 +304,7 @@ class ResidentAtmosphere:
                         col,
                         _TransportSettings(
                             t.vertical_momentum,
+                            t.vertical_entropy,
                             t.vapor_floor,
                             t.dry_floor,
                             model.dynamics.kernel.gravity,

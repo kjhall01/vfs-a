@@ -129,6 +129,13 @@ composition. Thus the column enthalpy readout matches the native thermal + poten
 + lid energy (apart from fixed surface geopotential) at roundoff. Native hydrostatic
 heights and Simmons–Burridge full pressures are supplied explicitly.
 
+Use `column_remap="smooth"` in `example(...)` or `AM2Adapter(...)` to reduce
+alternating interface temperatures on return from physics. The default is
+`"minimum_norm"`. Both use the same forward enthalpy readout, species
+transfers and layer budgets. Smoothing can change an existing profile even
+with zero imposed heating. It leaves pressure, wind and water at their
+post-exchange values. See [the constrained reconstruction](ENERGY.md#smooth-interface-reconstruction).
+
 Returning physics increments never replaces the original CP profile with an
 interpolated round trip. A pressure-weighted temperature increment supplies an
 initial guess for the conservative layer-enthalpy solve. Species additions are split equally across adjacent CP nodes; withdrawals

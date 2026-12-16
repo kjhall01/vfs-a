@@ -10,6 +10,43 @@ prognostic thermal store; its temperature is no longer a prescribed boundary.
 It starts from merged PR #88. This is an initial spin-up experiment: no
 365-day stability or equilibrated-climate result is claimed.
 
+## Fork the day-847 Earth run
+
+The [day-847 preset](earth_shelf_4096_day847_tke.yaml) enables full-column
+upwind momentum, locally limited entropy upwinding, smooth layer-enthalpy
+reconstruction and native atmospheric TKE. The 4,096-cell run uses 32 air
+layers and 40 nominal ocean layers, 600 s air dynamics, 1,200 s ocean
+dynamics and 2,400 s physics. Radiation and ALE run every 4,800 s.
+The stop is **absolute day 1,095** on the original clock. The preset uses
+CPU float64. Use `--device cuda:0` for a CUDA run. Keep the full mesh for TKE.
+
+From the repository root, supply the PyAM21 checkout and SeaEsf tables.
+The default checkpoint path is `input-data/last_good_restart(6).nc`.
+If the file lives elsewhere, add `--resume "$RESTART"` with its actual path.
+
+```bash
+python -u workflows/coupled/campaign.py \
+  --config workflows/coupled/earth_shelf_4096_day847_tke.yaml \
+  --source "$PYAM21" --radiation-data "$SEA_ESF" --verbose
+```
+
+The YAML `fork` block applies only on this first launch. Paths are relative
+to the launch directory. The driver checks the NetCDF clock against
+`time_seconds` (73,214,400, or day 847 at 09:20). It uses the checkpoint
+for the mesh, land and ocean geography, weather, radiation cache and
+cumulative budgets. The new TKE reservoir starts at zero. Compare budget
+**changes** to the first diagnostics row to exclude inherited drift.
+
+The default output is `runs/earth-4096-day847-tke`. An explicit `--output`
+overrides it. Every fork requires a new or empty directory. To check one
+interval and its replay first, append `--preflight --output runs/day847-check`
+to the launch command. To continue the new run after a stop, use its own
+stored settings and latest checkpoint.
+
+```bash
+python -u workflows/coupled/campaign.py --restart --output runs/earth-4096-day847-tke --verbose
+```
+
 ## CPU workers, ordered transport and sea-ice drag
 
 A coastal CPU campaign can opt into the three features together. For example,
@@ -29,7 +66,7 @@ and [sea-ice stress substeps](../../docs/ICE_STRESS_SUBSTEPS.md) describe the te
 
 Set `atmosphere_vertical_momentum: upwind` in the campaign YAML for first-order
 donor-cell vertical transport of horizontal wind across every interior
-atmospheric interface. Older configurations and all shipped presets use
+atmospheric interface. Configurations that omit the option use
 `centered`. The CLI overrides the config for either atmospheric RK integrator.
 For example, from this checkout, continue an existing NetCDF run with
 
@@ -50,6 +87,61 @@ neighboring columns at that same interface through their entropy contents and
 the Hamiltonian energy gradient. The additional tendency conserves total energy
 and produces entropy. The explicit RK update retains a finite-timestep energy
 residual.
+
+## Atmospheric turbulence
+
+The default `--atmosphere-turbulence am2` retains the existing configuration.
+The optional [native prognostic TKE closure](../../docs/ATMOSPHERE_TKE.md)
+replaces local stable mixing and accounts for its own energy. Use
+`--atmosphere-turbulence tke` with float64 and a full mesh.
+The separate `--atmosphere-vertical-entropy local_upwind` option tapers
+the donor correction to balance work at each pair without wind forcing.
+Either option can be used independently.
+
+## Vertical entropy and column reconstruction
+
+Two independent experimental options control the atmospheric thermal profile.
+The defaults are centered entropy transport and minimum-norm reconstruction. Both atmospheric RK integrators and the CPU
+worker paths use the selected options.
+
+| Experiment | `atmosphere_vertical_entropy` | `column_remap` |
+| --- | --- | --- |
+| Control | `centered` | `minimum_norm` |
+| Entropy transport only | `upwind` | `minimum_norm` |
+| Reconstruction only | `centered` | `smooth` |
+| Both | `upwind` | `smooth` |
+
+The [upwind trace](../../docs/BOUNDED_MOIST_READING_GUIDE.md#vertical-entropy-option)
+uses the same signed carrier as the CP species ledger. It accounts for
+composition, returns released power as heat and balances positive work
+through the wind. The [smooth reconstruction](../pyam21/ENERGY.md#smooth-interface-reconstruction)
+reduces curvature in log temperature versus log pressure while retaining
+the individual layer enthalpies. The forward readout still uses two Gauss
+points per layer. A zero-heating physics call can smooth an existing
+oscillation. Loading a checkpoint alone does not run this smoother.
+
+To branch a radiating Earth campaign from an existing NetCDF file, supply
+the original inputs and a configuration whose horizon extends past the
+checkpoint. Choose a new output directory per experiment. This example
+holds vertical momentum upwinding on.
+
+```bash
+python workflows/coupled/campaign.py \
+  --source "$PYAM21" --radiation-data "$SEA_ESF" \
+  --mesh "$MESH" --geography "$GEOGRAPHY" \
+  --config "$RUN_DIR/configuration.json" --resume "$CHECKPOINT" \
+  --output "$NEW_DIR" --atmosphere-vertical-momentum upwind \
+  --atmosphere-vertical-entropy upwind --column-remap smooth
+```
+
+CLI options override the corresponding YAML or JSON entries. A later plain
+`--restart` reuses the saved choices. Keep all other settings fixed across
+comparisons. For a short radiation-off check replace `--radiation-data` and
+its argument with `--smoke-no-radiation` and set `--stop-after-days` to an
+absolute model day within one day of the checkpoint. On a radiating
+continuation compare refreshed fluxes after the inherited cache expires.
+Difference accumulated budgets from the restart time and check the
+finite-step energy residual at a smaller atmospheric timestep.
 
 ## Install and preflight
 

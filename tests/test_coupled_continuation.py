@@ -20,16 +20,23 @@ def test_restart_selects_and_retains_full_column_upwind(source, config, tmp_path
     path, run = tmp_path / "config.yaml", tmp_path / "run"
     settings = asdict(config)
     settings.pop("atmosphere_vertical_momentum")  # YAML created before the option existed.
+    settings.pop("atmosphere_vertical_entropy")
+    settings.pop("column_remap")
     path.write_text(yaml.safe_dump(settings))
     assert c.main(["--config", str(path), "--source", str(source), "--output", str(run),
                    "--smoke-no-radiation", "--stop-after-days", str(60 / c.DAY)]) == 0
-    assert json.loads((run / "configuration.json").read_text())["atmosphere_vertical_momentum"] == "centered"
+    defaults = json.loads((run / "configuration.json").read_text())
+    assert defaults["atmosphere_vertical_momentum"] == defaults["atmosphere_vertical_entropy"] == "centered"
+    assert defaults["column_remap"] == "minimum_norm"
     # Explicit CLI beats the old YAML, then plain --restart retains the new setting.
     assert c.main(["--restart", "--output", str(run), "--config", str(path),
-                   "--atmosphere-vertical-momentum", "upwind", "--stop-after-days", str(120 / c.DAY)]) == 0
+                   "--atmosphere-vertical-momentum", "upwind", "--atmosphere-vertical-entropy", "upwind",
+                   "--column-remap", "smooth", "--stop-after-days", str(120 / c.DAY)]) == 0
     assert c.main(["--restart", "--output", str(run), "--stop-after-days", str(180 / c.DAY)]) == 0
     saved = json.loads((run / "configuration.json").read_text())
     assert saved["atmosphere_vertical_momentum"] == "upwind"
+    assert saved["atmosphere_vertical_entropy"] == "upwind"
+    assert saved["column_remap"] == "smooth"
     assert c.read_checkpoint(run / "restarts/restart_00000180.nc")["air"]["time_seconds"] == 180
 
 
@@ -217,3 +224,54 @@ def test_mix_component_ics_from_different_dates(config, source, tmp_path, monkey
     wrong = tmp_path / "wrong"
     assert c.main(flags + ["--output", str(wrong), "--atmos-ic", str(donor)]) != 0
     assert "cells_on_edge" in json.loads((wrong / "status.json").read_text())["error"]
+
+
+def test_day847_preset_is_opt_in():
+    path = c.ROOT / "workflows/coupled/earth_shelf_4096_day847_tke.yaml"
+    cfg = c.CampaignConfig(**c.read_config(path)).validate()
+    fork = yaml.safe_load(path.read_text())["fork"]
+    assert fork["time_seconds"] == 73214400 == 30506 * cfg.physics_dt
+    assert (cfg.cells, cfg.atmosphere_levels, cfg.ocean_levels) == (4096, 32, 40)
+    assert (cfg.days, cfg.atmosphere_dt, cfg.ocean_dt, cfg.radiation_dt) == (1095, 600, 1200, 4800)
+    assert (cfg.atmosphere_vertical_momentum, cfg.atmosphere_vertical_entropy,
+            cfg.column_remap, cfg.atmosphere_turbulence) == ("upwind", "local_upwind", "smooth", "tke")
+    old = c.CampaignConfig(**c.read_config(path.with_name("earth_shelf_4096_395d_native_drag.yaml")))
+    assert (old.atmosphere_vertical_momentum, old.atmosphere_vertical_entropy,
+            old.column_remap, old.atmosphere_turbulence) == ("centered", "centered", "minimum_norm", "am2")
+
+
+def test_config_fork_keeps_clock_radiation_and_ledger(config, source, tmp_path):
+    from test_coupled_campaign import synthetic
+
+    old, new = tmp_path / "control", tmp_path / "tke"
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(asdict(config)))
+    flags = ["--config", str(path), "--source", str(source), "--radiation-data", "synthetic"]
+    checkpoint = old / "restarts/restart_00000060.nc"
+    fork = dict(checkpoint=str(checkpoint), output=str(new), time_seconds=60)
+    settings = dict(asdict(config), fork=fork, atmosphere_turbulence="tke",
+                    atmosphere_vertical_entropy="local_upwind", column_remap="smooth",
+                    atmosphere_vertical_momentum="upwind")
+    with patch("workflows.pyam21.radiation.build_radiation", side_effect=synthetic):
+        assert c.main(flags + ["--island", "--output", str(old), "--stop-after-days", str(60 / c.DAY)]) == 0
+        original = checkpoint.read_bytes()
+        path.write_text(yaml.safe_dump(settings))
+        with pytest.raises(SystemExit):
+            c.main(flags + ["--resume", str(old / "restarts/restart_00000000.nc")])
+        assert not new.exists()
+        with pytest.raises(SystemExit):
+            c.main(flags + ["--output", str(old)])
+        assert c.main(flags + ["--stop-after-days", str(120 / c.DAY)]) == 0
+        with pytest.raises(SystemExit):
+            c.main(flags + ["--restart", "--output", str(new)])
+        assert c.main(["--restart", "--output", str(new), "--stop-after-days", str(180 / c.DAY)]) == 0
+    assert checkpoint.read_bytes() == original
+    donor = c.read_checkpoint(checkpoint)
+    start = c.read_checkpoint(new / "restarts" / checkpoint.name)
+    assert start["air"]["time_seconds"] == 60 and start["air"]["radiation"]
+    same_tree(donor["air"]["radiation"], start["air"]["radiation"])
+    same_tree(donor["ledger"], start["ledger"])
+    assert start["air"]["tke_energy"].count_nonzero() == 0
+    final = c.read_checkpoint(new / "restarts/restart_00000180.nc")
+    assert final["ledger"]["steps"] == 3
+    assert "fork" not in json.loads((new / "configuration.json").read_text())

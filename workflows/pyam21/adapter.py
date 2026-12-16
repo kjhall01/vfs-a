@@ -16,6 +16,7 @@ from pyam21.physics.moist import MoistProcesses
 from pyam21.time_manager import set_date, set_time
 from vfs.atmosphere.moist_conservative import MoistState
 from vfs.atmosphere.moist_cp import interface_pressure_mass
+from vfs.atmosphere.tke import AtmosphericTKE
 from .mapping import ColumnMap, average, distribute, species_increment, species_endpoint
 from .state import PhysicsState, PhysicsReport, copy_tree
 from .energy import exchanges, transfer_energy
@@ -150,12 +151,30 @@ class AM2Adapter:
         radiation_id=None,
         hprime=0.0,
         energy_mode="conservative",
+        column_remap="minimum_norm",
+        turbulence="am2",
     ):
         self.model = model
         self.logger = logging.getLogger(__name__)
         if energy_mode != "conservative":
             raise ValueError("energy_mode must be conservative")
         self.energy_mode = energy_mode
+        if column_remap not in ("minimum_norm", "smooth"):
+            raise ValueError("column_remap must be minimum_norm or smooth")
+        self.column_remap = column_remap
+        if turbulence not in ("am2", "tke"):
+            raise ValueError("turbulence must be am2 or tke")
+        self.tke = AtmosphericTKE() if turbulence == "tke" else None
+        if self.tke is not None:
+            if model.mesh.cell_area.dtype != torch.float64:
+                raise ValueError("atmospheric TKE requires float64")
+            # Retain Lock entrainment and the implicit AM2 surface solve.
+            # Native TKE takes over the local Richardson-number closure.
+            namelist = dict(namelist)
+            namelist["vert_turb_driver_nml"] = dict(
+                namelist.get("vert_turb_driver_nml", {}), do_stable_bl=False)
+            namelist["vert_diff_driver_nml"] = dict(
+                namelist.get("vert_diff_driver_nml", {}), do_conserve_energy=True)
         ref = model.mesh.cell_area
         from workflows.coupled.device import validate_precision
         validate_precision(ref.device, ref.dtype)
@@ -199,8 +218,14 @@ class AM2Adapter:
             energy_mode=energy_mode,
             schema=4,
         )
+        if self.tke is not None:
+            config["atmospheric_tke"] = asdict(self.tke)
         if model.transport.vertical_momentum != "centered":
             config["vertical_momentum"] = model.transport.vertical_momentum
+        if model.transport.vertical_entropy != "centered":
+            config["vertical_entropy"] = model.transport.vertical_entropy
+        if column_remap != "minimum_norm":
+            config["column_remap"] = column_remap
         digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode())
         for field in (
             model.mesh.cell_xyz,
@@ -219,6 +244,12 @@ class AM2Adapter:
         self.model.dynamics.transport_state(state.atmosphere)
         cloud = state.cloud_fraction
         expected = state.atmosphere.entropy_content
+        k = state.tke_energy
+        if (self.tke is None) != (k is None):
+            raise ValueError("atmospheric TKE state/configuration mismatch")
+        if k is not None and (k.shape != expected.shape or k.device != expected.device
+                              or k.dtype != expected.dtype or not torch.isfinite(k).all() or (k < 0).any()):
+            raise ValueError("invalid atmospheric TKE energy")
         cloud_tolerance = 128 * torch.finfo(expected.dtype).eps
         if (
             cloud.shape != expected.shape
@@ -262,6 +293,7 @@ class AM2Adapter:
             surface,
             radiation,
             0,
+            torch.zeros_like(ref) if self.tke is not None else None,
         )
         self.check(state)
         return state
@@ -271,6 +303,7 @@ class AM2Adapter:
         self.check(state)
         return dict(
             fingerprint=self.fingerprint,
+            **({"tke_energy": state.tke_energy.clone()} if self.tke is not None else {}),
             atmosphere={
                 k: getattr(state.atmosphere, k).clone()
                 for k in ("u_e", "ps", "entropy_content", "water_content")
@@ -298,6 +331,7 @@ class AM2Adapter:
             p["surface"],
             p["radiation"],
             p["time_seconds"],
+            p.get("tke_energy"),
         )
         self.check(state)
         return state
@@ -324,7 +358,9 @@ class AM2Adapter:
         water, correction = self._fund_interface_vapor(s.water_content, interface_pressure_mass(dp))
         if correction is None:
             return state, None
-        end, energy = transfer_energy(self, s, replace(s, water_content=water), torch.zeros_like(dp))
+        # Restart repair is independent of the optional physics-call smoother.
+        end, energy = transfer_energy(self, s, replace(s, water_content=water), torch.zeros_like(dp),
+                                      remap="minimum_norm")
         result = replace(state, atmosphere=end)
         self.check(result)
         correction["layer_energy_residual_J_m2"] = energy["layer_residual"]
@@ -665,7 +701,7 @@ class AM2Adapter:
         end = replace(trial, u_e=u1)
         end, transfer = transfer_energy(self, s, end, budget["target"])
         transfer["target_layer_increment"] = budget["target"]
-        result = PhysicsState(end, cloud1, mem, surf, rad, state.time_seconds + dt)
+        result = PhysicsState(end, cloud1, mem, surf, rad, state.time_seconds + dt, state.tke_energy)
         self.check(result)
         if cloud_roundoff is not None:
             out = dict(out, cloud_area_roundoff=cloud_roundoff, endpoint_tracers=R1)
@@ -735,6 +771,12 @@ class AM2Adapter:
         native_ke = model.dynamics.kernel.cell_kinetic_energy
         ke0 = (dp / g * native_ke(model.dynamics.transport_state(s))).sum(-1)
         ke1 = (p1.diff() / g * native_ke(model.dynamics.transport_state(end))).sum(-1)
+        turbulence = None
+        if self.tke is not None:
+            mixed, k, cloud, turbulence = self.tke.apply(
+                model, end, state.tke_energy, cloud1, dt, diff_m=mem["diff_m"], diff_t=mem["diff_t"])
+            result = replace(result, atmosphere=mixed, tke_energy=k, cloud_fraction=cloud)
+            self.check(result)
         return result, PhysicsReport(
             fluxes,
             actual_water,
@@ -770,4 +812,5 @@ class AM2Adapter:
             transfer,
             vapor_correction,
             interface_correction,
+            turbulence,
         )

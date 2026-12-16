@@ -1,4 +1,4 @@
-"""In-place continuation of a coupled run and validation of its native checkpoint grid."""
+"""Forking or continuing a coupled run and validating its native checkpoint grid."""
 import csv
 import json
 import os
@@ -45,6 +45,32 @@ def latest_checkpoint(directory):
     return path
 
 
+def configure_fork(args, fork):
+    """Apply a one-time NetCDF fork. Paths follow the CLI working directory."""
+    if args.restart:
+        raise ValueError("a fork starts a new run. For --restart omit the fork config")
+    if not isinstance(fork, dict) or set(fork) != {"checkpoint", "output", "time_seconds"}:
+        raise ValueError("fork requires checkpoint, output and time_seconds")
+    if any(not isinstance(fork[k], str) or not fork[k].strip() for k in ("checkpoint", "output")):
+        raise ValueError("fork checkpoint and output must be nonempty paths")
+    expected = fork["time_seconds"]
+    if type(expected) is not int or expected < 0:
+        raise ValueError("fork time_seconds must be a nonnegative integer")
+    args.resume = args.resume or Path(fork["checkpoint"])
+    args.output = args.output or Path(fork["output"])
+    if args.resume.suffix != ".nc" or not args.resume.is_file():
+        raise ValueError(f"missing NetCDF fork checkpoint {args.resume}, specify --resume FILE.nc")
+    with xr.open_dataset(args.resume, decode_cf=False) as ds:
+        if ds.attrs.get("vfs_format") != "coupled_restart_v1" or not {"time", "air_time_seconds"} <= set(ds.variables):
+            raise ValueError(f"expected a coupled restart in {args.resume}")
+        for name in ("time", "air_time_seconds"):
+            if ds[name].item() != expected:
+                raise ValueError(f"fork requires checkpoint at {expected} seconds, got {name}={ds[name].item()}")
+        args.mesh = args.mesh or args.resume
+        if "land_cell_index" in ds and not args.island:
+            args.geography = args.geography or args.resume
+
+
 def read_run_settings(directory):
     """Read the editable configuration and the input paths recorded for this run."""
     settings = json.loads((directory / "configuration.json").read_text())
@@ -66,7 +92,7 @@ def recover_inputs(args, saved):
         args.smoke_no_radiation = True
 
 
-def check_grid(path, current, clock, *, component=None):
+def check_grid(path, current, clock, *, component=None, regenerated_metrics=False):
     """Compare the discretization carried by the state, independently of source or input path."""
     with xr.open_dataset(path, decode_times=False, mask_and_scale=False) as saved:
         formats = {"coupled_restart_v1"}
@@ -101,7 +127,7 @@ def check_grid(path, current, clock, *, component=None):
                 tol = 16 * max(np.finfo(left.dtype).eps, np.finfo(right.dtype).eps)
                 # Rebuilding Voronoi metrics from identical generators on different
                 # platforms accumulates roundoff. Ordering and orientation remain exact.
-                if component and name in ("cell_area", "edge_xyz"):
+                if (component or regenerated_metrics) and name in ("cell_area", "edge_xyz"):
                     tol = max(tol, 2e-12)
                 equal = np.allclose(left, right, atol=tol, rtol=tol)
             else:
@@ -194,5 +220,9 @@ def check_state_layout(saved, fresh):
             compare(saved.get(key), fresh[key], key)
         elif key in saved:
             raise ValueError(f"unexpected restart state: {key}")
+    if "tke_energy" in saved["air"] and "tke_energy" not in fresh["air"]:
+        raise ValueError("cannot discard atmospheric TKE on restart, select --atmosphere-turbulence tke")
+    if "tke_energy" in fresh["air"]:
+        compare(saved["air"].get("tke_energy"), fresh["air"]["tke_energy"], "air.tke_energy")
     for key in ("atmosphere", "cloud_fraction", "surface", "memory"):
         compare(saved["air"].get(key), fresh["air"][key], f"air.{key}")
