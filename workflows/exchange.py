@@ -86,6 +86,7 @@ class Exchange:
     surface_thermal: torch.Tensor | None = None  # [C,3], J/m2; no mechanical work
 
     snow_fraction: torch.Tensor | None = None  # precipitation footprint after a tile is exhausted
+    tile_shortwave: torch.Tensor | None = None  # [C,tile] absorbed sunlight, J/m² of cell
 
     def validate(self, mesh):
         ref = mesh.cell_area
@@ -141,6 +142,12 @@ class Exchange:
             ):
                 raise ValueError("invalid exchange energy ledger")
         eps = torch.finfo(ref.dtype).eps
+        if self.tile_shortwave is not None:
+            x = self.tile_shortwave
+            if (x.shape != self.vapor.shape or x.dtype != ref.dtype or x.device != ref.device
+                    or not torch.isfinite(x).all()
+                    or ((x.sum(1) - self.sw_surface).abs() > 32 * eps * self.sw_surface.abs().clamp_min(1)).any()):
+                raise ValueError("invalid shortwave partition over surface tiles")
         if self.snow_fraction is not None:
             f = self.snow_fraction
             if (f.shape != self.vapor.shape or f.device != ref.device or f.dtype != ref.dtype
@@ -261,7 +268,8 @@ class Exchange:
         weights = torch.where(
             denom > 0, absorption / denom.clamp_min(1e-300), tiles.fraction
         )
-        thermal = sw[:, None] * weights + lw[:, None] * tiles.fraction
+        tile_shortwave = sw[:, None] * weights
+        thermal = tile_shortwave + lw[:, None] * tiles.fraction
         if r is not None:
             emission = 5.670374419e-8 * tiles.temperature**4
             thermal = thermal + dt * tiles.fraction * (
@@ -289,4 +297,5 @@ class Exchange:
             toa,
             thermal,
             snow_fraction,
+            tile_shortwave,
         )

@@ -47,7 +47,8 @@ def test_radiating_campaign_changes_worker_count_on_cached_restart(config, sourc
                       atmosphere_vertical_momentum="upwind", atmosphere_vertical_entropy="local_upwind",
                       atmosphere_dynamics_integrator="ssprk43", ocean_dynamic_convection=True,
                       ocean_ct_limiter="donor_entropy", ocean_dynamics_integrator="split_explicit",
-                      barotropic_dt=5, gm_energy_scheme="quadratic_funded_donor_parcel")
+                      barotropic_dt=5, gm_energy_scheme="quadratic_funded_donor_parcel",
+                      ocean_bottom_drag_coefficient=0.0025, ocean_penetrating_shortwave=True)
     settings = tmp_path / "campaign.yaml"
     settings.write_text(yaml.safe_dump(asdict(cfg)))
     tables = tmp_path / "tables"
@@ -85,6 +86,9 @@ def test_radiating_campaign_changes_worker_count_on_cached_restart(config, sourc
     if split:
         torch.testing.assert_close(actual["air"]["tke_energy"], expected["air"]["tke_energy"],
                                    rtol=2e-12, atol=1e-12)
+        for field in campaign.OCEAN_BOUNDARY_SUMS:
+            assert actual["ledger"][field] > 0
+            assert actual["ledger"][field] == pytest.approx(expected["ledger"][field], rel=2e-12)
     for key in ("ocean", "ice", "land", "snow_mass", "cold_content", "eddy_h", "tke_h"):
         torch.testing.assert_close(actual[key], expected[key], rtol=2e-12, atol=1e-12)
     assert actual["ledger"]["external"] == pytest.approx(expected["ledger"]["external"], rel=1e-12)

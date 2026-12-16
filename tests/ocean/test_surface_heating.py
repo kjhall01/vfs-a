@@ -23,6 +23,23 @@ def case(mesh, *, layers=4, coast=False, varying=False, bottom='export'):
 
 def field(s,x):return torch.full_like(s.h[:,0],x)
 
+
+def test_two_band_light_stops_in_last_wet_layer():
+    h = torch.tensor([[1., 9., 0., 0.], [1., 9., 5., 0.], [10., 0., 0., 0.],
+                      [0., 0., 0., 0.]], dtype=torch.float64)
+    sw = h.new_tensor([200., 150., 100., 0.])
+    heat = OceanSurfaceHeating(.6, (.5, 20.), bottom="absorb")
+    light, bed = heat.shortwave_profile(h, sw)
+    def fraction(z):
+        return .6*torch.exp(-z/.5) + .4*torch.exp(-z/20.)
+    torch.testing.assert_close(bed, sw * fraction(h.sum(-1)))
+    torch.testing.assert_close(light.sum(1), sw, rtol=3e-15, atol=0.)
+    torch.testing.assert_close(light[0, 1], sw[0] * fraction(h[0, 0]))
+    torch.testing.assert_close(light[1, 2], sw[1] * fraction(h[1, :2].sum()))
+    assert light[h == 0].count_nonzero() == 0
+    with pytest.raises(ValueError, match="dry column"):
+        heat.shortwave_profile(h, sw + 1.)
+
 def check_energy(o,s,out,r):
     mass=(o.energy.mass_area(s)*s.h).sum()
     actual=o.budgets(out)['total']-o.budgets(s)['total']

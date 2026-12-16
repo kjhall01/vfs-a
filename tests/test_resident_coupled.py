@@ -23,7 +23,8 @@ def test_coastal_workers_continue_through_ale(config, source, workers, halo, sub
                       atmosphere_vertical_momentum="upwind", atmosphere_vertical_entropy="local_upwind",
                       atmosphere_dynamics_integrator="ssprk43", ocean_dynamic_convection=True,
                       ocean_ct_limiter="donor_entropy", ocean_dynamics_integrator="split_explicit",
-                      barotropic_dt=5, gm_energy_scheme="quadratic_funded_donor_parcel")
+                      barotropic_dt=5, gm_energy_scheme="quadratic_funded_donor_parcel",
+                      ocean_bottom_drag_coefficient=0.0025, ocean_penetrating_shortwave=True)
     adapter, air, receiver, sea = campaign.build(cfg, source, None, island=True, smoke_no_radiation=True)
     mesh = adapter.model.mesh
     if split:
@@ -63,6 +64,11 @@ def test_coastal_workers_continue_through_ale(config, source, workers, halo, sub
             actual = workers.gather()
             assert stop == air.time_seconds
             assert report["ale_steps"] == n
+            if split:
+                drag = report["ocean_bottom_drag_tke_J_m2"]
+                assert drag > 0
+                assert drag == pytest.approx(serial["ocean_bottom_drag_tke_J_m2"], rel=1e-12)
+                assert report["ocean_subsurface_shortwave_J_m2"] == 0
             assert report.keys() == serial.keys()
             for key in ("ale_deferred_columns", "ale_changed_columns", "gm_limited_interfaces",
                         "tke_limited_interfaces", "tke_deferred_columns", "ice_sublimation_limited_tiles"):

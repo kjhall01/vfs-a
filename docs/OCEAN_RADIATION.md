@@ -48,6 +48,21 @@ partitioned into layers.
   explicit instantaneous-return approximation; it does not model sediment heat
   storage, reflection or a separate seabed temperature.
 
+## Coupled Roquet ocean
+
+The [coupled campaign](../workflows/coupled/CAMPAIGN.md) can use this same
+profile with `ocean_penetrating_shortwave: true`. The exchange already
+contains the interval-integrated, post-reflection solar energy on each
+surface tile. Only light assigned to open water can penetrate. Each joule
+deposited below the first layer is subtracted from the original top-layer
+budget before the Roquet thermodynamic inversion. Surface longwave and
+turbulent fluxes keep their original placement. No light passes through ice.
+
+The campaign always returns transmitted light to the deepest **wet** layer,
+including a partial bottom cell. Zero-thickness slots absorb nothing. In a
+single-layer column all solar heating stays in that layer. No separate
+seabed storage or external energy term is added.
+
 ## Energy update
 
 Let A be cell area, Q_k the layer heat input in W/m², and dt the forcing duration.

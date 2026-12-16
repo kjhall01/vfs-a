@@ -54,10 +54,13 @@ isometry. Energy accounting always uses the original native kinetic metric.
 The update cannot reverse the velocity through drag alone and remains
 first-order for general coupled flow.
 
-Every D_e is deposited in bottom-layer TKE. A cell receives fraction
-w_ce*h_cb/I(h_b)_e, where w_ce is the existing thickness interpolation weight.
-This matches the Hamiltonian's cell kinetic-energy allocation even for unequal
-neighbour thicknesses. The boundary substep therefore satisfies
+Drag acts on the deepest **open** face in each edge column, skipping closed
+and padded slots. The neighbouring cells can have different depths. Each
+receives its share of D_e in its own deepest wet TKE layer. The standard
+metric gives the cell fraction w_ce*h_cb/I(h_b)_e at face level b, where w_ce
+is the thickness interpolation weight. With matched shelf momentum H is the
+physical opening and the fraction is simply w_ce. In both cases the split
+follows the Hamiltonian's cell kinetic energy. The boundary substep satisfies
 
 \[
 \Delta(H_{\rm ocean}+E_{\rm TKE})=\sum_e W_e
@@ -76,10 +79,19 @@ Full-step dynamics drift and mixing inversion error remain separate from the
 boundary ledger. Boundary work closes against kinetic/TKE scales without
 subtracting the large thermal background.
 
+## Coupled campaign
+
+Set `ocean_bottom_drag_coefficient` to a positive value in the
+[campaign](../workflows/coupled/CAMPAIGN.md). Zero disables it. The ocean
+uses one bottom drag update after each accepted outer dynamics step and
+before vertical mixing. Barotropic substeps, transport retries and ice
+stress subcycling do not repeat the drag. Atmospheric stress and ice drag
+keep their separate coupling laws.
+
 ## Scope
 
-- Bathymetry may vary; column and optional domain depths must agree in wet
-  cells. Drag acts on the local lowest layer using its interpolated thickness.
+- Bathymetry may vary. Column and optional domain depths must agree in wet
+  cells. Drag uses the thickness associated with the active kinetic metric.
   Stress and work are per horizontal area. There is no seabed-normal projection
   or sloping-area multiplier; this is a horizontal hydrostatic drag closure.
   Explicit slope-aware traction and unresolved topographic form drag are deferred.

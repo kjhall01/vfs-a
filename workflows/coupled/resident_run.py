@@ -207,7 +207,7 @@ def combine_reports(reports, weights):
     cadence = {"ocean_carrier_subdivisions", "gmredi_steps", "gm_limiting_passes",
                "redi_energy_limiting_passes", "eddy_decay_steps", "ale_steps"}
     peaks = {*c.OCEAN_PEAKS, *c.VAPOR_PEAKS, "surface_residual", "air_residual", "radiation_residual"}
-    means = {"external", "upstream", "radiation_energy_residual", "gm_exchange_J_m2",
+    means = {*c.OCEAN_BOUNDARY_SUMS, "external", "upstream", "radiation_energy_residual", "gm_exchange_J_m2",
              "redi_exchange_J_m2", "eddy_dissipation_J_m2", "ale_energy_change_J_m2",
              "ice_sublimation_withheld_kg_m2", "runoff_kg_m2", "runoff_gravity_heat_J_m2",
              "interface_vapor_correction_kg_m2", "vapor_correction_kg_m2"}

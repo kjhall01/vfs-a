@@ -250,6 +250,44 @@ def test_day957_parallel_preset():
     assert cfg.ocean_dynamic_convection and cfg.ocean_convective_length_cap_m == 20.
     assert (cfg.ocean_dynamics_integrator, cfg.ocean_dt, cfg.barotropic_dt) == ("split_explicit", 1200, 150)
     assert replace(cfg, resident_coupled=False).validate()
+    preset = path.with_name("earth_shelf_4096_day957_ocean_boundaries.yaml")
+    enabled = c.CampaignConfig(**c.read_config(preset)).validate()
+    assert not cfg.ocean_penetrating_shortwave and cfg.ocean_bottom_drag_coefficient == 0
+    assert enabled == replace(cfg, ocean_penetrating_shortwave=True, ocean_bottom_drag_coefficient=.0025)
+    assert yaml.safe_load(preset.read_text())["fork"]["output"] != yaml.safe_load(path.read_text())["fork"]["output"]
+
+
+def test_ocean_boundaries_restart(config, source, tmp_path):
+    path, run = tmp_path / "legacy.yaml", tmp_path / "run"
+    options = dict(ocean_bottom_drag_coefficient=.003, ocean_penetrating_shortwave=True,
+                   ocean_shortwave_fast_fraction=.45, ocean_shortwave_fast_length_m=1.,
+                   ocean_shortwave_slow_length_m=19.)
+    path.write_text(yaml.safe_dump({k: v for k, v in asdict(config).items() if k not in options}))
+    def segment(seconds, *flags):
+        assert c.main(["--output", str(run), "--stop-after-days", str(seconds / c.DAY), *flags]) == 0
+        return json.loads((run / "configuration.json").read_text())
+
+    initial = segment(60, "--config", str(path), "--source", str(source), "--smoke-no-radiation")
+    assert not initial["ocean_penetrating_shortwave"] and initial["ocean_bottom_drag_coefficient"] == 0.
+    segment(120, "--restart", "--ocean-bottom-drag-coefficient", ".003", "--ocean-penetrating-shortwave",
+            "--ocean-shortwave-fast-fraction", ".45", "--ocean-shortwave-fast-length-m", "1",
+            "--ocean-shortwave-slow-length-m", "19")
+    saved = segment(180, "--restart")
+    assert {k: saved[k] for k in options} == options
+    ledger = c.read_checkpoint(run / "restarts/restart_00000180.nc")["ledger"]
+    assert all(ledger[key] == 0 for key in c.OCEAN_BOUNDARY_SUMS if "shortwave" in key)
+    assert not segment(240, "--restart", "--no-ocean-penetrating-shortwave")["ocean_penetrating_shortwave"]
+
+
+@pytest.mark.parametrize("key,value", [
+    ("ocean_bottom_drag_coefficient", -1.), ("ocean_bottom_drag_coefficient", True),
+    ("ocean_penetrating_shortwave", "false"), ("ocean_shortwave_fast_fraction", 1.1),
+    ("ocean_shortwave_fast_fraction", float("nan")), ("ocean_shortwave_fast_length_m", 0.),
+    ("ocean_shortwave_slow_length_m", float("inf")),
+])
+def test_ocean_boundary_config_validation(config, key, value):
+    with pytest.raises(ValueError, match="ocean"):
+        replace(config, **{key: value}).validate()
 
 
 def test_config_fork_keeps_clock_radiation_and_ledger(config, source, tmp_path):

@@ -26,11 +26,14 @@ class SurfaceReport:
     runoff_received: torch.Tensor | None = None
     runoff_gravity_heat: torch.Tensor | None = None
     support_impulse: torch.Tensor | None = None  # generalized edge impulse
+    subsurface_shortwave: torch.Tensor | None = None  # [cell] J/m² below top layer
+    seabed_shortwave: torch.Tensor | None = None  # [cell] J/m² reaching the bed
 
 
 class OceanIceReceiver:
     def __init__(self, snow):
         self.ice_stress_substeps = 0
+        self.penetrating_shortwave = None
         self.snow = snow
         self.H = snow.hamiltonian
         self.wind = KineticWindMap(self.H.model.ocean.mesh)
@@ -230,10 +233,25 @@ class OceanIceReceiver:
         if runoff_energy is not None:
             target = target + runoff_energy
         thermal = target - change - storage
-        mass = H.model.energy.mass_area(s) * s.h[:, :1]
-        specific = torch.cat(
-            ((A * thermal)[:, None] / safe(mass), torch.zeros_like(s.h[:, 1:])), 1
-        )
+        mass_area = H.model.energy.mass_area(s)
+        subsurface = seabed = None
+        if self.penetrating_shortwave is None:
+            mass = mass_area * s.h[:, :1]
+            specific = torch.cat(
+                ((A * thermal)[:, None] / safe(mass), torch.zeros_like(s.h[:, 1:])), 1
+            )
+        else:
+            if exchange.tile_shortwave is None:
+                raise ValueError("penetrating sunlight requires the shared tile shortwave budget")
+            if self.penetrating_shortwave.bottom != "absorb":
+                raise ValueError("coupled ocean requires local absorption at the seabed")
+            # The cached, post-albedo open-water amount already occurs in
+            # thermal. Transfer only the part crossing the first interface.
+            # This preserves all ice, land, freshwater and mechanical terms.
+            light, seabed = self.penetrating_shortwave.shortwave_profile(s.h, exchange.tile_shortwave[:, 0])
+            subsurface = light[:, 1:].sum(-1)
+            layers = torch.cat(((thermal - subsurface)[:, None], light[:, 1:]), 1)
+            specific = A[:, None] * layers / safe(mass_area * s.h)
         end, _, _ = RoquetWorkspace(H.model.ocean, s).heat(
             s, s, specific, allow_cooling=True
         )
@@ -269,4 +287,5 @@ class OceanIceReceiver:
         if runoff is not None:
             water = water - runoff
         Iw, Ii, momentum = impulses
-        return result, SurfaceReport(error, water, momentum, thermal, Iw, Ii)
+        return result, SurfaceReport(error, water, momentum, thermal, Iw, Ii,
+                                     subsurface_shortwave=subsurface, seabed_shortwave=seabed)

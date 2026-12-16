@@ -7,6 +7,7 @@ freshwater flux, sloping-bed projection or separate surface TKE flux is implied.
 from dataclasses import dataclass, replace
 import math
 import torch
+from vfs.ocean.helpers import deepest_wet_index
 from .tke import positive_sqrt
 
 
@@ -65,7 +66,8 @@ class OceanBoundaryStress:
     bottom_drag_coefficient: float = 0.0
 
     def __post_init__(self):
-        if not math.isfinite(self.bottom_drag_coefficient) or self.bottom_drag_coefficient < 0:
+        if (isinstance(self.bottom_drag_coefficient, bool) or
+                not math.isfinite(self.bottom_drag_coefficient) or self.bottom_drag_coefficient < 0):
             raise ValueError('bottom_drag_coefficient must be finite and nonnegative')
 
     def _velocity_state(self,state,velocity):
@@ -81,7 +83,7 @@ class OceanBoundaryStress:
         if not torch.isfinite(tke_h).all() or (tke_h < 0).any():
             raise ValueError('TKE must be finite and nonnegative')
         mass_area=ocean.energy.mass_area(state)
-        wet=(mass_area > 0).expand_as(h)
+        wet=(mass_area > 0) & (h > 0)
         if (tke_h[~wet] != 0).any():
             raise ValueError('dry-cell TKE must be zero')
         if surface_stress is None:
@@ -105,23 +107,38 @@ class OceanBoundaryStress:
                     raise ValueError('bottom drag requires consistent column/domain depth')
         energy=ocean.energy.base.mechanical
         metric=energy.metric(physical)
-        he=mesh.cell_to_edge(h)
+        he=energy.edge_thickness(physical, h)
+        opened = active[:, None] & (metric > 0)
+        if ((stress != 0) & ~opened[:, 0]).any():
+            raise ValueError('surface stress on a closed top face')
         area=mesh.dc_edge*mesh.dv_edge
-        forced_top=wind_velocity(state.u_e[:, 0], stress, he[:, 0], ocean.column.rho0, dt)
+        forced_top=wind_velocity(state.u_e[:, 0], stress, torch.where(opened[:, 0], he[:, 0], 1.),
+                                 ocean.column.rho0, dt)
         forced=torch.cat((forced_top[:, None],state.u_e[:, 1:]),-1)
         surface_impulse=dt*area*stress
         surface_work=surface_impulse*.5*(state.u_e[:, 0]+forced_top)
-        speed=bottom_speed(mesh,forced[:, -1]) if cd > 0 else torch.zeros_like(forced[:, -1])
-        speed=torch.where(active,speed,torch.zeros_like(speed))
-        bottom=drag_velocity(forced[:, -1],speed,he[:, -1],cd,dt)
-        velocity=torch.cat((forced[:, :-1],bottom[:, None]),-1)
+        # Each shared face can end at a different depth, even between two
+        # columns with equal nominal layer counts. Closed rows exert no force.
+        slot = deepest_wet_index(torch.where(opened, he, 0.))
+        present = opened.gather(1, slot)[:, 0]
+        u0 = forced.gather(1, slot)[:, 0]
+        speed = bottom_speed(mesh, torch.where(present, u0, 0.)) if cd else torch.zeros_like(u0)
+        speed = torch.where(present, speed, 0.)
+        thickness = torch.where(present, he.gather(1, slot)[:, 0], 1.)
+        bottom = drag_velocity(u0, speed, thickness, cd, dt)
+        velocity = forced.scatter(1, slot, bottom[:, None])
         bottom_impulse=-dt*area*ocean.column.rho0*cd*speed*bottom
-        loss=-.5*metric[:, -1]*(bottom-forced[:, -1])*(bottom+forced[:, -1])
+        loss = -.5 * metric.gather(1, slot)[:, 0] * (bottom-u0) * (bottom+u0)
         if not torch.isfinite(loss).all() or (loss < 0).any():
             raise FloatingPointError('bottom drag failed dissipativity')
-        edge_loss=torch.cat((torch.zeros_like(state.u_e[:, :-1]),loss[:, None]),-1)
-        allocate=lambda q: h*energy.interpolation_transpose(mesh,q/he)
-        gain=allocate(edge_loss)
+        def allocate(q):
+            return energy.distribute_edge_work(physical, q, he)
+
+        # The two recipients may have different beds. Each gets its own
+        # finite share of the edge KE loss in its deepest wet TKE reservoir.
+        edge_loss = torch.zeros_like(velocity).scatter(1, slot, loss[:, None])
+        column_gain = allocate(edge_loss).sum(-1, keepdim=True)
+        gain = torch.zeros_like(h).scatter(1, deepest_wet_index(h), column_gain)
         safe_mass=torch.where(mass_area > 0,mass_area,torch.ones_like(mass_area))
         end_tke=tke_h+gain/safe_mass
         end=self._velocity_state(state,velocity)

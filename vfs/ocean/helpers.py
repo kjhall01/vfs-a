@@ -10,6 +10,12 @@ import torch
 from .constants import OCEAN_RHO0
 
 
+def deepest_wet_index(thickness):
+    """Last positive slot, including faces with gaps. Mask dry rows separately."""
+    levels = torch.arange(thickness.shape[-1], device=thickness.device)
+    return torch.where(thickness > 0, levels, 0).amax(-1, keepdim=True)
+
+
 def _combine_optional(left: torch.Tensor | None, right: torch.Tensor | None, op) -> torch.Tensor | None:
     if left is None and right is None:
         return None

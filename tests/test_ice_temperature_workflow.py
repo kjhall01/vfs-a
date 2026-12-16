@@ -81,6 +81,46 @@ def test_combined_energy_with_prognostic_storage(model, radiation, cover):
     )
 
 
+@pytest.mark.parametrize("cover", [False, True])
+@pytest.mark.parametrize("radiation", [False, True])
+def test_penetration_reallocates_only_open_water_sunlight(model, cover, radiation):
+    from vfs.ocean.stratified.heating import thermal_parts
+    from vfs.ocean.temperature.roquet import RoquetHeating
+
+    rad = RadiationDriver(RadiationDriverConfig(rad_time_step=120), PrescribedRadiationPackage()) if radiation else None
+    adapter, air = initial(model, radiation=rad)
+    receiver, sea = thermal_case(model, cover)
+    _, ref, _, _, _ = exchange_step(adapter, air, receiver, sea, 60)
+    receiver.penetrating_shortwave = RoquetHeating(.6, (.5, 20.), bottom="absorb")
+    _, result, x, _, report = exchange_step(adapter, air, receiver, sea, 60)
+    assert torch.equal(ref.cold_content, result.cold_content)
+    assert report.energy_residual.abs().max() < 3.e-6
+    tiles = receiver.tiles(sea)
+    weight = tiles.fraction * (1 - tiles.albedo)
+    sunlight = x.sw_surface * weight[:, 0] / weight.sum(1)
+    torch.testing.assert_close(x.tile_shortwave[:, 0], sunlight)
+    a, b = ref.coupled.ocean.ocean, result.coupled.ocean.ocean
+    if not radiation:
+        assert torch.equal(a.temp_h, b.temp_h)
+        assert not report.subsurface_shortwave.any()
+        return
+    # Compare full layer energies between the two treatments at identical
+    # final mass, salt and velocity. The column integral must be unchanged.
+    assert (sunlight > 0).all()
+    assert torch.equal(a.h, b.h) and torch.equal(a.u_e, b.u_e) and torch.equal(a.salt_h, b.salt_h)
+    def energy(s):
+        psi, ref = thermal_parts(receiver.H.model.ocean, s)
+        return s.column.rho0 * s.h * (psi + ref["h0"])
+    z = b.h.cumsum(-1)
+    flux = sunlight[:, None] * (.6 * torch.exp(-z/.5) + .4 * torch.exp(-z/20.))
+    torch.testing.assert_close(report.subsurface_shortwave, flux[:, 0])
+    torch.testing.assert_close(report.seabed_shortwave, flux[:, -1])
+    torch.testing.assert_close((energy(b) - energy(a)).cumsum(1)[:, :-1], -flux[:, :-1],
+                               atol=1.e-6, rtol=1.e-10)
+    torch.testing.assert_close((energy(b) - energy(a)).sum(1), torch.zeros_like(sunlight),
+                               atol=2.e-6, rtol=0.)
+
+
 def test_conduction_backward_euler_and_snow_insulation(model):
     receiver, sea = thermal_case(model)
     owner = receiver.snow

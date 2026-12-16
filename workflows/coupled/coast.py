@@ -45,6 +45,9 @@ class CoastalReceiver(ThermalIceReceiver):
         ocean_flux = replace(exchange, rain=exchange.rain * wet, snow=exchange.snow * wet,
                              vapor=exchange.vapor * wet[:, None], sensible=exchange.sensible * wet[:, None],
                              stress=exchange.stress * wet[:, None, None], toa=exchange.toa * wet,
+                             sw_surface=exchange.sw_surface * wet, lw_surface=exchange.lw_surface * wet,
+                             tile_shortwave=(None if exchange.tile_shortwave is None else
+                                             exchange.tile_shortwave * wet[:, None]),
                              surface_thermal=exchange.surface_thermal * wet[:, None],
                              terms={k: v * wet for k, v in exchange.terms.items()})
         candidate, ocean_flux, impulses = super().prepare(initial, ocean_flux, tiles, runoff=received)

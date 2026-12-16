@@ -34,6 +34,51 @@ replays discard the cached radiation. For a radiating run start a fresh
 fork from the original checkpoint with `--radiation-data "$SEA_ESF"`,
 omitting the smoke and stop flags. The preset stops at absolute day 1,095.
 
+### Add seabed drag and penetrating sunlight
+
+The [ocean boundary preset](earth_shelf_4096_day957_ocean_boundaries.yaml)
+keeps the same day-957 clock, parallelism, split-explicit ocean and stop
+day. It selects a separate output directory and enables both processes.
+
+```bash
+python -m workflows.coupled.campaign \
+  --config workflows/coupled/earth_shelf_4096_day957_ocean_boundaries.yaml \
+  --source "$PYAM21" --resume "$CHECKPOINT" --radiation-data "$SEA_ESF" \
+  --output runs/earth-4096-day957-ocean-boundaries --verbose
+```
+
+Each process is independently optional. Existing configurations keep zero
+bed drag and top-layer absorption. The preset uses the illustrative values
+from the standalone ocean examples. These parameters have not been calibrated.
+
+| YAML field | Preset | Meaning |
+| --- | ---: | --- |
+| `ocean_bottom_drag_coefficient` | 0.0025 | Dimensionless quadratic drag coefficient, zero disables |
+| `ocean_penetrating_shortwave` | true | Allow absorbed open-water sunlight below the surface layer |
+| `ocean_shortwave_fast_fraction` | 0.6 | Fraction in the rapidly attenuated band |
+| `ocean_shortwave_fast_length_m` | 0.5 | Fast e-folding depth in metres |
+| `ocean_shortwave_slow_length_m` | 20 | Slow e-folding depth in metres |
+
+Use the corresponding CLI flags with hyphens, e.g.
+`--ocean-bottom-drag-coefficient 0` or `--no-ocean-penetrating-shortwave`.
+Radiation-off smoke tests supply zero sunlight. With a 10 m surface layer
+over deeper water, about 24.3% of net open-water shortwave passes below
+the first interface. [Absorption](../../docs/OCEAN_RADIATION.md) follows
+the actual thicknesses as they evolve. [Drag](../../docs/OCEAN_BOUNDARY_STRESS.md)
+transfers resolved kinetic energy into bottom TKE once per outer ocean step.
+
+The following diagnostics are cumulative J/m² over **global** area.
+Difference two rows and divide by elapsed model seconds for mean W/m².
+These track internal transfers and shares of existing radiative input.
+Do not add them to external forcing.
+
+| Diagnostic | Interpretation |
+| --- | --- |
+| `ocean_bottom_drag_tke_J_m2` | Resolved kinetic energy converted to ocean TKE |
+| `ocean_open_water_shortwave_J_m2` | Open-water sunlight after reflection and tile weighting |
+| `ocean_subsurface_shortwave_J_m2` | Part deposited below the top layer, including any bed return there |
+| `ocean_seabed_shortwave_J_m2` | Part reaching the bed, returned to the deepest wet layer |
+
 ## Fork the day-847 Earth run
 
 The [day-847 preset](earth_shelf_4096_day847_tke.yaml) enables full-column

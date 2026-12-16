@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import math
 import torch
+from vfs.ocean.helpers import deepest_wet_index
 from .heating import apply_heat, thermal_parts
 
 
@@ -48,6 +49,29 @@ class OceanSurfaceHeating:
         end,residual=apply_heat(ocean,state,specific,allow_cooling=True)
         return end,residual,ocean.check_state(end)
 
+    def shortwave_profile(self, h, sw):
+        """Distribute net sunlight over wet layers in the units of sw.
+
+        sw is one flux or integrated amount per column after tile weighting.
+        Return layer absorption and the amount reaching the bed before return.
+        """
+        if sw.shape != h.shape[:1] or not torch.isfinite(sw).all() or (sw < 0).any():
+            raise ValueError('net incoming shortwave must be finite and nonnegative per cell')
+        interfaces = torch.cat((torch.zeros_like(h[:, :1]), h.cumsum(-1)), -1)
+        a = self.first_band_fraction
+        absorption = torch.zeros_like(h)
+        transmitted = torch.zeros_like(sw)
+        for fraction, length in zip((a, 1-a), self.attenuation_lengths):
+            # expm1 retains absorption in layers much thinner than the optical length.
+            incident = fraction * sw[:, None] * torch.exp(-interfaces[:, :-1] / length)
+            absorption = absorption + incident * (-torch.expm1(-h / length))
+            transmitted = transmitted + fraction * sw * torch.exp(-interfaces[:, -1] / length)
+        if self.bottom == 'absorb':
+            if ((h.sum(-1) == 0) & (sw != 0)).any():
+                raise ValueError('sunlight on a dry column')
+            absorption = absorption.scatter_add(1, deepest_wet_index(h), transmitted[:, None])
+        return absorption, transmitted
+
     def apply(self, ocean, state, dt, *, shortwave=None, surface_heat=None, _physical=None, _return_physical=False):
         """Heat an EntropyState directly; does not require a TKE state/closure."""
         if not math.isfinite(float(dt)) or float(dt) <= 0:
@@ -64,19 +88,12 @@ class OceanSurfaceHeating:
         sw=field(shortwave,'shortwave');surface=field(surface_heat,'surface_heat')
         if shortwave is not None and (shortwave < 0).any():
             raise ValueError('net incoming shortwave must be nonnegative')
-        interfaces=torch.cat((torch.zeros_like(h[:,:1]),torch.cumsum(h,-1)),-1)
-        a=self.first_band_fraction
-        absorption=torch.zeros_like(h);transmitted=torch.zeros_like(sw)
-        for fraction,length in zip((a,1-a),self.attenuation_lengths):
-            # Stable even for layers much thinner than an attenuation length.
-            absorption=absorption+fraction*sw[:,None]*torch.exp(-interfaces[:,:-1]/length)*(-torch.expm1(-h/length))
-            transmitted=transmitted+fraction*sw*torch.exp(-interfaces[:,-1]/length)
+        absorption, transmitted = self.shortwave_profile(h, sw)
         bottom_heat=transmitted if self.bottom=='absorb' else torch.zeros_like(sw)
         exported=transmitted-bottom_heat
         top=torch.cat((surface[:,None],torch.zeros_like(h[:,1:])), -1)
-        bed=torch.cat((torch.zeros_like(h[:,:-1]),bottom_heat[:,None]), -1)
         area=mass_area/ocean.column.rho0
-        layer_heat=dt*area*(absorption+top+bed)
+        layer_heat=dt*area*(absorption+top)
         surface_energy=dt*area[:,0]*surface
         shortwave_energy=dt*area[:,0]*sw
         transmitted_energy=dt*area[:,0]*transmitted

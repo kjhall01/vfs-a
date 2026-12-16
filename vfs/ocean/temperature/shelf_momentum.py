@@ -88,6 +88,11 @@ class OpeningEnergy(ConstantDensityEnergy):
         edge_ke = 0.5 * self.metric(state) * state.u_e.square()
         return self.interpolation_transpose(state.mesh, edge_ke).sum(-1)
 
+    def distribute_edge_work(self, state, work, thickness):
+        # The shared opening is already included in the edge work, exactly
+        # as in column_kinetic_energy. A second depth weighting would bias it.
+        return self.interpolation_transpose(state.mesh, work)
+
 
 class OpeningRotation(ConstantDensityDynamics):
     def rotation_acceleration(self, s):

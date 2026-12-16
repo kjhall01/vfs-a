@@ -74,6 +74,51 @@ def velocity(s, u):
     return s.with_tensors(u, s.h, s.temp_h, s.salt_h, s.tracer_h)
 
 
+def test_bottom_drag_follows_last_open_slot(shelf):
+    from vfs.ocean.temperature.surface import TemperatureBoundary
+
+    model, original, closed, edge = shelf
+    mechanical = model.energy.base.mechanical
+    drag = TemperatureBoundary(0.0025)
+    clean = velocity(closed, mechanical.velocity(closed))
+    for other in (original.ocean, clean):
+        after, tke, r = drag.apply(model.facade, other, original.tke_h, 1200.)
+        assert r.bottom_ke_loss[edge] > 0
+        if other is clean:
+            assert 0 < after.u_e[edge, 0] < clean.u_e[edge, 0]
+            assert after.u_e[edge, 1] == 0
+        delta = mechanical.column_kinetic_energy(other) - mechanical.column_kinetic_energy(after)
+        credit = (model.energy.mass_area(other) * (tke - original.tke_h)).sum(-1)
+        torch.testing.assert_close(credit, delta, rtol=3e-12, atol=0.)
+        torch.testing.assert_close(r.bottom_ke_loss.sum(), credit.sum(), rtol=3e-13, atol=0.)
+
+
+def test_drag_heats_each_neighbors_own_bed():
+    from vfs.ocean.temperature.surface import TemperatureBoundary
+
+    mesh = VoronoiMesh(n_cells=48, lloyd_iters=0, rotation_scheme="compatible", verbose=False)
+    depth = mesh.cell_area.new_tensor([10., 25., 55., 100.]).repeat(12)
+    wet = torch.arange(48) != 0
+    col = OceanColumn(4, total_depth=depth, rest_thickness=depth.new_tensor([10., 20., 30., 40.]),
+                      partial_cells=True)
+    domain = OceanDomain(mesh, wet, depth=depth)
+    model = RoquetOcean(mesh, col, domain=domain, closure=RoquetMixing(10., substeps=1))
+    model.dynamics = ShelfTemperatureOcean(model.ocean)
+    mechanical = install_opening_momentum(model)
+    h = col.layer_reference
+    state = model.state(u_e=h.new_zeros(mesh.nEdges, 4), h=h,
+                        conservative_temperature=torch.full_like(h, 2.),
+                        absolute_salinity=torch.full_like(h, 35.), tke=0.)
+    opened = mechanical.metric(state.ocean) > 0
+    s = velocity(state.ocean, opened.to(h) * .3)
+    end, k, r = TemperatureBoundary(.0025).apply(model.facade, s, state.tke_h, 1200.)
+    levels = torch.arange(1, 5)
+    assert torch.equal(end.u_e < s.u_e, levels == opened.sum(1, keepdim=True))
+    assert torch.equal(k > 0, wet[:, None] & (levels == (h > 0).sum(1, keepdim=True)))
+    loss = mechanical.column_kinetic_energy(s) - mechanical.column_kinetic_energy(end)
+    torch.testing.assert_close(r.bottom_tke_gain.sum(-1), loss, rtol=3e-12, atol=0.)
+
+
 def test_rotation_and_backscatter_ignore_stale_normal(shelf):
     model, state, closed, edge = shelf
     energy = model.energy.base.mechanical

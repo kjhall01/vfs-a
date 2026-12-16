@@ -10,6 +10,7 @@ import math
 import torch
 from vfs.ice.ridging import CategoryIce, RidgingState, CompressionRidging
 from vfs.ocean.temperature.roquet import RoquetWorkspace
+from vfs.ocean.temperature.surface import TemperatureBoundary
 from vfs.ocean.temperature.eddy_energy import EddyState
 from vfs.ocean.stratified import TKEState
 from vfs.ocean.energy import ConstantDensityEnergy
@@ -59,6 +60,7 @@ class OceanIce:
         packing_friction=1.0,
         ridge=None,
         drag_scheme="midpoint",
+        bottom_drag_coefficient=0.,
     ):
         if any(
             getattr(ocean, k, None) is not None
@@ -86,6 +88,7 @@ class OceanIce:
             raise ValueError("drag_scheme must be midpoint or native_edge")
         self.drag_scheme = drag_scheme
         self.drag_coefficient = drag_coefficient
+        self.bed = TemperatureBoundary(bottom_drag_coefficient)
         self.air_drag_coefficient = air_drag_coefficient
         self.air_density = air_density
         self.packing_friction = packing_friction
@@ -476,6 +479,23 @@ class OceanIce:
             return edge_drag(self, state, dt)
         return midpoint_drag(self, state, dt)
 
+    def bottom_drag_step(self, state, dt):
+        """Damp bed currents at fixed layer mass and recycle their KE into TKE."""
+        if not self.bed.bottom_drag_coefficient:
+            return state, None
+        water = state.ocean
+        partition = getattr(self, "partition", None)
+        if partition is not None:
+            # The tangent reconstruction uses both endpoints' incident edges.
+            partition.sync_ocean(water)
+        ocean, k, report = self.bed.apply(
+            self.ocean.facade, water.ocean, water.tke_h, dt, _physical=water.ocean
+        )
+        if partition is not None:
+            partition.sync("edge", ocean.u_e)
+            partition.sync("cell", k)
+        return replace(state, ocean=replace(water, ocean=ocean, tke_h=k)), report
+
     def step(
         self, state, dt, *, heat_flux=None, wind_velocity=None, air_temperature=None,
         dynamics_integrator="ssprk3",
@@ -501,6 +521,7 @@ class OceanIce:
             state, dt, wind_velocity=wind_velocity, drag=False,
             integrator=dynamics_integrator,
         )
+        state, _ = self.bottom_drag_step(state, dt)
         if self.ocean.closure is not None:
             previous = state.ocean.ocean
             mixed, k, _ = self.ocean.closure.apply(

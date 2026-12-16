@@ -70,8 +70,9 @@ approximation, not a reproduction of the full GFDL sea-ice surface package.
 
 Radiation sees area-mean albedo and an emission-equivalent skin temperature
 `(sum(f*T**4))**0.25`. Snow depth changes ice albedo. The combined surface receives
-the net radiation; spectral ocean penetration and category-specific radiative
-skin heating are not resolved by this boundary. Crucially, both components use
+the net radiation. The [optional two-band ocean profile](../../docs/OCEAN_RADIATION.md)
+distributes the absorbed open-water shortwave over wet layers. There is no
+transmission through ice. Both components use
 identical cached bottom interface fluxes. Re-emitting at a new SST between
 radiation calls would create a mismatch, so net LW is `-flxnet_bottom` until the
 next call. Downward-LW diagnostics remain those of the upstream radiation call.

@@ -65,6 +65,7 @@ class SnowReport:
     freshwater: tuple | None = None  # optional reports from the two boundary half steps
     carrier_subdivisions: int = 0
     mixing_limiter: dict | None = None
+    bottom_drag_gain: torch.Tensor | None = None  # [cell] J, transfer to TKE
 
 
 class SnowPhase(CategoryThermodynamics):
@@ -454,6 +455,13 @@ class SnowOceanIce:
                     work = work + piece_work
         if stage_callback is not None:
             stage_callback("coupled_" + dynamics_integrator, state, work)
+        # Apply once per accepted slow step, independently of ice drag,
+        # transport retries, and the vertical mixing cadence.
+        coupled, bed = self.coupled.bottom_drag_step(state.coupled, dt)
+        if bed is not None:
+            state = replace(state, coupled=coupled)
+            if stage_callback is not None:
+                stage_callback("ocean_bottom_drag", state, 0.0)
         mixing = None
         if apply_mixing:
             state, mixing = self.mixing_step_with_report(state, dt, stage_callback=stage_callback)
@@ -484,4 +492,5 @@ class SnowOceanIce:
             reports,
             subdivisions,
             getattr(mixing, "mixing_limiter", None),
+            None if bed is None else bed.bottom_tke_gain.sum(-1),
         )

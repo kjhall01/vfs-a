@@ -49,7 +49,7 @@ from workflows.coupled.device import (validate_precision, resolve_device, execut
 from vfs.ice.ocean_ice import OceanIce
 from vfs.ice.ridging import CategoryIce, RidgingState
 from vfs.ice.snow import SnowState
-from vfs.ocean.temperature.roquet import RoquetOcean, RoquetMixing
+from vfs.ocean.temperature.roquet import RoquetOcean, RoquetMixing, RoquetHeating
 from vfs.ocean.temperature.eddy import GMRedi
 from vfs.ocean.temperature.eddy_energy import EddyMixingLength, EddyDissipation
 from vfs.ocean.temperature.backscatter import EddyBackscatter
@@ -70,8 +70,13 @@ REDI_ENERGY_SUMS = (
 REDI_ENERGY_PEAKS = ("redi_energy_deficit_max_J_kg",)
 LIMITER_SUMS = ("ocean_carrier_subdivisions", "gm_blocked_interfaces", "tke_limited_interfaces", "tke_deferred_columns",
                 "ice_sublimation_limited_tiles", "ice_sublimation_withheld_kg_m2")
+OCEAN_BOUNDARY_SUMS = (
+    "ocean_bottom_drag_tke_J_m2", "ocean_open_water_shortwave_J_m2",
+    "ocean_subsurface_shortwave_J_m2", "ocean_seabed_shortwave_J_m2",
+)
 OCEAN_SUMS = (
     *LIMITER_SUMS,
+    *OCEAN_BOUNDARY_SUMS,
     "gmredi_steps",
     "gm_limiting_passes",
     "gm_limited_interfaces",
@@ -166,6 +171,11 @@ class CampaignConfig:
     ice_stress_substeps: int = 0
     ocean_dynamic_convection: bool = False
     ocean_convective_length_cap_m: float = 20.0
+    ocean_bottom_drag_coefficient: float = 0.0
+    ocean_penetrating_shortwave: bool = False
+    ocean_shortwave_fast_fraction: float = 0.6
+    ocean_shortwave_fast_length_m: float = 0.5
+    ocean_shortwave_slow_length_m: float = 20.0
 
     def validate(self):
         validate_precision(self.device, self.dtype)
@@ -190,6 +200,7 @@ class CampaignConfig:
         for key in (
             "gm_redi",
             "ocean_dynamic_convection",
+            "ocean_penetrating_shortwave",
             "redi_positive_transport",
             "shelf_redi",
             "partial_cell_layers",
@@ -251,6 +262,15 @@ class CampaignConfig:
         if type(self.lloyd_iterations) is not int or self.lloyd_iterations < 0:
             raise ValueError("lloyd_iterations must be a nonnegative integer")
         cap = self.ocean_convective_length_cap_m
+        for key in ("ocean_bottom_drag_coefficient", "ocean_shortwave_fast_fraction",
+                    "ocean_shortwave_fast_length_m", "ocean_shortwave_slow_length_m"):
+            value = getattr(self, key)
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                raise ValueError(f"{key} must be finite and nonnegative")
+        if self.ocean_shortwave_fast_fraction > 1:
+            raise ValueError("ocean_shortwave_fast_fraction must lie in [0,1]")
+        if min(self.ocean_shortwave_fast_length_m, self.ocean_shortwave_slow_length_m) <= 0:
+            raise ValueError("ocean shortwave attenuation lengths must be positive")
         if type(cap) not in (int, float) or not math.isfinite(cap) or cap <= 0:
             raise ValueError("ocean_convective_length_cap_m must be finite and positive")
         for key in (
@@ -718,7 +738,10 @@ def build(
     ice = CategoryIce(
         area, area * area.new_tensor([0.3, 1.0]), area.new_zeros(mesh.nEdges, 1)
     )
-    owner = ThermalSnowOceanIce(OceanIce(model, drag_scheme=config.ice_ocean_drag))
+    owner = ThermalSnowOceanIce(OceanIce(
+        model, drag_scheme=config.ice_ocean_drag,
+        bottom_drag_coefficient=config.ocean_bottom_drag_coefficient,
+    ))
     bare = SnowState(RidgingState(ocean, ice), torch.zeros_like(area))
     sea = owner.initialize(bare, config.ice_temperature_K)
     receiver = ThermalIceReceiver(owner)
@@ -732,6 +755,12 @@ def build(
             digest.update(field.detach().cpu().numpy().tobytes())
         adapter.geography_hash = digest.hexdigest()
     receiver.ice_stress_substeps = config.ice_stress_substeps
+    if config.ocean_penetrating_shortwave:
+        receiver.penetrating_shortwave = RoquetHeating(
+            config.ocean_shortwave_fast_fraction,
+            (config.ocean_shortwave_fast_length_m, config.ocean_shortwave_slow_length_m),
+            bottom="absorb",
+        )
     # Equilibrate the liquidus and latent/sensible storage without external heat.
     sea, _, _ = owner.phase_step(sea, 1, torch.zeros_like(area[:, :1]))
     configure_compilation(adapter, receiver, enabled=config.compile,
@@ -785,6 +814,10 @@ def _advance_water(adapter, evolved, receiver, sea, dt, config, trace):
             apply_drag=not config.ice_stress_substeps, apply_mixing=inline_mixing, retry_carrier=True,
         )
         ocean_report["ocean_carrier_subdivisions"] += r.carrier_subdivisions
+        if r.bottom_drag_gain is not None:
+            part = getattr(receiver, "partition", None)
+            owned = part.owned if part is not None else slice(None)
+            ocean_report["ocean_bottom_drag_tke_J_m2"] += float(r.bottom_drag_gain[owned].sum() / A[owned].sum())
         snow_external = float(r.external_energy / A.sum())
         if getattr(receiver, "partition", None) is not None and snow_external != 0:
             raise ValueError("partitioned snow step received an unaccounted external forcing")
@@ -866,6 +899,14 @@ def advance(adapter, air, receiver, sea, dt, config, *, trace=None, surface_amou
     if partition:
         A = A * partition.owned
     exchange_external = float((A * x.toa).sum() / A.sum())
+    # These are pathway diagnostics. The atmosphere already supplied the
+    # entire radiative amount and bed drag is an internal conversion.
+    if x.tile_shortwave is not None:
+        wet = ~evolved.surface["land"]
+        ocean_report["ocean_open_water_shortwave_J_m2"] = float((A * wet * x.tile_shortwave[:, 0]).sum() / A.sum())
+    if sr.subsurface_shortwave is not None:
+        ocean_report["ocean_subsurface_shortwave_J_m2"] = float((A * sr.subsurface_shortwave).sum() / A.sum())
+        ocean_report["ocean_seabed_shortwave_J_m2"] = float((A * sr.seabed_shortwave).sum() / A.sum())
     exchange_upstream = float((A * ar.energy_changes["am2_energy_residual"]).sum() / A.sum())
     vapor_report = dict.fromkeys(VAPOR_SUMS + VAPOR_PEAKS, 0.0)
     if "ice_sublimation_limited" in ar.column_result:
@@ -1234,6 +1275,13 @@ def main(argv=None):
                         help="Use a dynamic convective length for ocean scalar mixing")
     parser.add_argument("--ocean-convective-length-cap-m", type=float,
                         help="Maximum convective length in metres when enabled (default 20)")
+    parser.add_argument("--ocean-bottom-drag-coefficient", type=float,
+                        help="Dimensionless quadratic seabed drag coefficient (zero disables drag)")
+    parser.add_argument("--ocean-penetrating-shortwave", action=argparse.BooleanOptionalAction, default=None,
+                        help="Distribute absorbed open-water sunlight across wet ocean layers")
+    parser.add_argument("--ocean-shortwave-fast-fraction", type=float)
+    parser.add_argument("--ocean-shortwave-fast-length-m", type=float)
+    parser.add_argument("--ocean-shortwave-slow-length-m", type=float)
     parser.add_argument("--average-hours", type=float, help="surface time-mean interval in hours (default 6, 0 disables means)")
     parser.add_argument("--device", help="cpu, cuda, cuda:N, or mps (overrides YAML)")
     parser.add_argument("--dtype", choices=("float32", "float64"), help="Floating-point precision; MPS requires float32 (overrides YAML)")
@@ -1317,7 +1365,10 @@ def main(argv=None):
     override_keys = ("device", "dtype", "threads", "compile", "resident_coupled", "coupled_workers", "halo", "ice_stress_substeps", "resident_atmosphere", "continuity_halo", "fixed_mesh_transport", "overlap_dynamics", "average_hours",
                      "atmosphere_vertical_momentum", "atmosphere_vertical_entropy", "column_remap", "atmosphere_turbulence",
                      "ocean_ct_limiter", "ocean_dynamics_integrator", "ocean_dt", "barotropic_dt",
-                     "ocean_dynamic_convection", "ocean_convective_length_cap_m")
+                     "ocean_dynamic_convection", "ocean_convective_length_cap_m",
+                     "ocean_bottom_drag_coefficient", "ocean_penetrating_shortwave",
+                     "ocean_shortwave_fast_fraction", "ocean_shortwave_fast_length_m",
+                     "ocean_shortwave_slow_length_m")
     overrides = {name: getattr(args, name) for name in override_keys if getattr(args, name) is not None}
     if not args.config:
         settings = (previous["configuration"] if args.restart else
@@ -1420,6 +1471,10 @@ def main(argv=None):
                     config.ice_ocean_drag, config.matched_shelf_momentum)
         logger.info("Ocean TKE mixing length=%g m, dynamic convection=%s, convective length cap=%g m",
                     config.mixing_length_m, config.ocean_dynamic_convection, config.ocean_convective_length_cap_m)
+        logger.info("Ocean bottom drag Cd=%g, penetrating shortwave=%s, fast fraction=%g, lengths=%g/%g m",
+                    config.ocean_bottom_drag_coefficient, config.ocean_penetrating_shortwave,
+                    config.ocean_shortwave_fast_fraction, config.ocean_shortwave_fast_length_m,
+                    config.ocean_shortwave_slow_length_m)
         if config.shelf_redi:
             if config.partial_cell_layers:
                 ocean_state = sea.coupled.ocean.ocean
@@ -1509,7 +1564,7 @@ def main(argv=None):
             air, sea, ledger = unpack(
                 payload, adapter, receiver, sea, identity, verified_grid=dev_restart
             )
-            for key in VAPOR_SUMS + VAPOR_PEAKS + REDI_ENERGY_SUMS + REDI_ENERGY_PEAKS + LIMITER_SUMS + ("ale_deferred_columns",):
+            for key in VAPOR_SUMS + VAPOR_PEAKS + REDI_ENERGY_SUMS + REDI_ENERGY_PEAKS + LIMITER_SUMS + OCEAN_BOUNDARY_SUMS + ("ale_deferred_columns",):
                 ledger.setdefault(key, 0.0)
             air, correction = adapter.fund_restart_vapor(air)
             if correction is not None:

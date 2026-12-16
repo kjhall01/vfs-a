@@ -31,6 +31,11 @@ class ConstantDensityEnergy:
         """Energy owned by each cell under the native thickness interpolation."""
         return (state.h * self.kinetic_thickness_gradient(state)).sum(-1)
 
+    def distribute_edge_work(self, state, work, thickness):
+        """Partition joules by each column's contribution to the edge mass."""
+        safe = torch.where(thickness > 0, thickness, 1.)
+        return state.h * self.interpolation_transpose(state.mesh, work / safe)
+
     def metric(self, state):
         """Diagonal kinetic metric M = rho0 A_e I(h), with closed partial-column faces removed."""
         mesh = state.mesh
