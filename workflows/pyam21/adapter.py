@@ -774,7 +774,8 @@ class AM2Adapter:
         turbulence = None
         if self.tke is not None:
             mixed, k, cloud, turbulence = self.tke.apply(
-                model, end, state.tke_energy, cloud1, dt, diff_m=mem["diff_m"], diff_t=mem["diff_t"])
+                model, end, state.tke_energy, cloud1, dt, diff_m=mem["diff_m"], diff_t=mem["diff_t"],
+                partition=partition)
             result = replace(result, atmosphere=mixed, tke_energy=k, cloud_fraction=cloud)
             self.check(result)
         return result, PhysicsReport(

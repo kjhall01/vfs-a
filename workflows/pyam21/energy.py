@@ -335,6 +335,7 @@ def _solve_energy(adapter, before, provisional, target, *, max_iterations):
     initial_entropy = entropy
     scale = (p0.diff() / d.kernel.gravity * (cp0 * old["temperature"]).mean(-1)).abs()
     tolerance = 128 * torch.finfo(p.dtype).eps * scale.clamp_min(1)
+    partition = getattr(adapter, "partition", None)
     for iteration in range(max_iterations + 1):
         quad = reconstruct_moist_cp(p, entropy, provisional.water_content, th)
         T, qg = quad["temperature"], quad["fractions"]
@@ -359,9 +360,10 @@ def _solve_energy(adapter, before, provisional, target, *, max_iterations):
             )
         # Two Newton maps retain the implicit derivative even if a zero-valued
         # differentiable source happens to satisfy the initial constraint.
-        if (residual.abs() <= tolerance).all() and (
-            iteration >= 2 or not torch.is_grad_enabled()
-        ):
+        # Use the full-mesh stopping decision on both passes of the smoother.
+        ok = residual.abs() <= tolerance
+        converged = ok.all() if partition is None else partition.all_owned(ok)
+        if converged and (iteration >= 2 or not torch.is_grad_enabled()):
             end = replace(provisional, entropy_content=entropy)
             return end, dict(
                 layer_residual=residual,

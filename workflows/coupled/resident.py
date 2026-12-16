@@ -154,12 +154,12 @@ class CoupledPartition:
     def refresh_donor(self, amounts):
         self.sync("cell", amounts.reshape(len(self.cells), -1, amounts.shape[-1]))
 
-    def advance(self, state, cloud, dt, integrator):
+    def advance(self, state, cloud, dt, integrator, *, tke=None):
         def stage(s, q):
             for name in FIELDS:
                 self.sync("edge" if name == "u_e" else "cell", getattr(s, name))
             self.sync("cell", q)
-        return dynamics_fields(self.model, state, cloud, dt, integrator, exchange=stage)
+        return dynamics_fields(self.model, state, cloud, dt, integrator, exchange=stage, tke=tke)
 
     def sync_mixing(self, state, tke_h):
         self.sync("edge", state.u_e)
@@ -212,6 +212,8 @@ class CoupledPartition:
         for k in FIELDS:
             self.sync("edge" if k == "u_e" else "cell", getattr(air.atmosphere, k))
         self.sync("cell", air.cloud_fraction)
+        if air.tke_energy is not None:
+            self.sync("cell", air.tke_energy)
         for name, group in (("memory", air.memory), ("surface", air.surface), ("radiation", air.radiation)):
             map_state(group, self.sync, ("air", name))
         for value in vars(sea.land).values():

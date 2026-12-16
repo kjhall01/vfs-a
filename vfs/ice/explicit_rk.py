@@ -5,7 +5,7 @@ No tracer limiter, thermodynamics, Hamiltonian, or closure is modified.
 """
 
 
-def ssprk43_dynamics(model, state, dt, **options):
+def ssprk43_dynamics(model, state, dt, *, stage_tendency=None, **options):
     """Four-stage third-order SSPRK(4,3), SSP coefficient 2.
 
     Each forward-Euler stage uses h=dt/2 in *both* the RHS provider and
@@ -22,14 +22,15 @@ def ssprk43_dynamics(model, state, dt, **options):
     third-order approximation to applied boundary work, not exact temporal
     conservation by the explicit integrator.
     """
+    tendency = model.tendency if stage_tendency is None else stage_tendency
     h = 0.5 * dt
-    r0, p0 = model.tendency(state, h, **options)
+    r0, p0 = tendency(state, h, **options)
     first = model.add(state, r0, h)
-    r1, p1 = model.tendency(first, h, **options)
+    r1, p1 = tendency(first, h, **options)
     second = model.add(first, r1, h)
-    r2, p2 = model.tendency(second, h, **options)
+    r2, p2 = tendency(second, h, **options)
     middle = model.blend(state, model.add(second, r2, h), 1.0 / 3.0)
-    r3, p3 = model.tendency(middle, h, **options)
+    r3, p3 = tendency(middle, h, **options)
     end = model.add(middle, r3, h)
     model.check(end)
     wind_work = dt * (

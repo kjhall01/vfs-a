@@ -10,6 +10,30 @@ prognostic thermal store; its temperature is no longer a prescribed boundary.
 It starts from merged PR #88. This is an initial spin-up experiment: no
 365-day stability or equilibrated-climate result is claimed.
 
+## Replay the day-957 Earth run
+
+The [day-957 preset](earth_shelf_4096_day957_parallel.yaml) retains the
+4,096-cell mesh, 32 air layers, upwind momentum, local entropy transport,
+smooth remap and atmospheric TKE. It adds a split-explicit shelf ocean
+(40 nominal layers, 1,200 s outer step, 150 s fast-step cap) and dynamic
+convective mixing (20 m cap). The two resident CPU processes use two
+threads each. Run from the repository root with the PyAM21 checkout and
+the day-957 checkpoint paths set in the environment.
+
+```bash
+python -m workflows.coupled.campaign \
+  --config workflows/coupled/earth_shelf_4096_day957_parallel.yaml \
+  --source "$PYAM21" --resume "$CHECKPOINT" --output runs/day957-parallel-check \
+  --smoke-no-radiation --stop-after-days 957.25 --verbose
+```
+
+For the single-process control, add `--no-resident-coupled` and use a
+different output directory. Compare changes from the first diagnostics
+row because the fork retains the earlier budget history. Radiation-off
+replays discard the cached radiation. For a radiating run start a fresh
+fork from the original checkpoint with `--radiation-data "$SEA_ESF"`,
+omitting the smoke and stop flags. The preset stops at absolute day 1,095.
+
 ## Fork the day-847 Earth run
 
 The [day-847 preset](earth_shelf_4096_day847_tke.yaml) enables full-column
@@ -18,7 +42,7 @@ reconstruction and native atmospheric TKE. The 4,096-cell run uses 32 air
 layers and 40 nominal ocean layers, 600 s air dynamics, 1,200 s ocean
 dynamics and 2,400 s physics. Radiation and ALE run every 4,800 s.
 The stop is **absolute day 1,095** on the original clock. The preset uses
-CPU float64. Use `--device cuda:0` for a CUDA run. Keep the full mesh for TKE.
+CPU float64. Use `--device cuda:0` for a single-process CUDA run.
 
 From the repository root, supply the PyAM21 checkout and SeaEsf tables.
 The default checkpoint path is `input-data/last_good_restart(6).nc`.
@@ -93,7 +117,7 @@ residual.
 The default `--atmosphere-turbulence am2` retains the existing configuration.
 The optional [native prognostic TKE closure](../../docs/ATMOSPHERE_TKE.md)
 replaces local stable mixing and accounts for its own energy. Use
-`--atmosphere-turbulence tke` with float64 and a full mesh.
+`--atmosphere-turbulence tke` with float64.
 The separate `--atmosphere-vertical-entropy local_upwind` option tapers
 the donor correction to balance work at each pair without wind forcing.
 Either option can be used independently.
@@ -495,6 +519,57 @@ python -I workflows/coupled/campaign.py --source /path/to/PyAM21 \
 This is visibly labelled radiation-OFF and cannot run more than one model day.
 It is not the requested seasonal experiment.
 
+## Dynamic ocean convection
+
+The Roquet ocean uses the existing TKE closure by default. To add convective
+mixing to the scalar fluxes, set these campaign options in YAML.
+
+```yaml
+ocean_dynamic_convection: true
+ocean_convective_length_cap_m: 20.0
+```
+
+The cap defaults to 20 m. Supplying only the cap leaves convection off.
+For an existing run, stop the writer before continuing in place.
+
+```bash
+python -u workflows/coupled/campaign.py --restart --output "$RUN_DIR" \
+  --ocean-dynamic-convection --ocean-convective-length-cap-m 20
+```
+
+A plain `--restart` reuses the saved choices. Use
+`--no-ocean-dynamic-convection` to turn the option off. A new experiment can
+instead pass the flag with `--resume` and a fresh output directory. The scheme
+uses the current layer thicknesses, temperature and salinity. It adds no
+prognostic variables. The standalone equivalent is
+`RoquetMixing(2.0, dynamic_convection=True, convective_length_cap_m=20.0)`.
+
+At the start of each mixing substep, compare adjacent parcels at their shared
+face height using the configured Roquet equation of state. For centre spacing
+$\Delta z>0$ and lower minus upper density $\Delta\rho$, the signed stability
+is $N^2 = g\Delta\rho/(\rho_0\Delta z)$. Each run of wet faces with $N^2<0$
+forms one convecting region. Its boundaries are the surface, bed, or the first
+stable or neutral face in each direction. Let $u$ and $d$ be the distances
+up and down from a face to these boundaries, in metres.
+
+$$
+\ell_c = \min\left(\ell_{\max},\;0.4\,\frac{u d}{u+d}\right),\qquad
+K_c = C_\mu\ell_c^2\sqrt{\max(-N^2,0)},\qquad
+K_h = \sqrt{(K_m/\mathrm{Pr})^2+K_c^2}.
+$$
+
+The convective contribution vanishes outside these regions. A 100 m region
+has a peak length of 10 m at its midpoint. This geometric rule is experimental.
+Near-neutral faces can split a region as the column evolves.
+
+The implicit scalar solve proposes heat, salt and passive tracer fluxes with
+the combined diffusivity. The existing local TKE budget pays for the actual
+finite buoyancy work and can reduce the whole scalar flux. Only energy released
+by accepted mixing contributes buoyancy production. The velocity and TKE
+diffusion coefficients and dissipation retain their original dependence on
+`mixing_length_m`. Setting `mix_scalars=False` in the standalone closure
+disables both scalar contributions.
+
 ## Ocean process configuration and order
 
 The supplied YAML enables the existing research ocean process suite. Parameters
@@ -609,3 +684,24 @@ The thermal projection checks column energy and entropy using the temperature re
 ## CPU geographic decomposition
 
 See [CPU workers and halos](../../docs/RESIDENT_COUPLED.md) for process counts, thread allocation, halo width and restart usage.
+
+### Experimental split-explicit ocean dynamics
+
+On a matched-shelf mesh, add these arguments to the ordinary campaign launch.
+
+```sh
+--ocean-dynamics-integrator split_explicit --ocean-dt 1200 --barotropic-dt 150
+```
+
+The same three settings are available in YAML as `ocean_dynamics_integrator`, `ocean_dt` and `barotropic_dt`. The two times are in seconds. Use `partial_cell_layers: true`, `shelf_redi: true` and `matched_shelf_momentum: true`. Both single-process and resident CPU campaigns support these settings. Keep the usual integer cadence relationships between the 3-D step, mixing, mesoscale and physics. Compare with `ssprk43` at a shorter ocean step using the same initial state and explicit mixing and mesoscale cadences.
+
+The fast variables are sea-level displacement and depth-integrated normal transport per unit edge length. Each outer step freezes the sum of the instantaneous open layer thicknesses on each edge. Its wave Hamiltonian per unit reference density is
+
+```math
+H_f = \tfrac12 \sum_i A_i g \eta_i^2
+    + \tfrac12 \sum_{e:D_e>0} d_{c,e}d_{v,e} Q_e^2/D_e .
+```
+
+The fast solve pairs the native gradient and divergence, with zero transport through closed faces. Kick–drift–kick substeps divide the outer step evenly and satisfy both the requested maximum and a mesh-dependent gravity-wave stability bound. For fixed openings and zero forcing this scheme conserves a modified quadratic energy. The physical Hamiltonian has a time-discretization error.
+
+One native tendency predicts the slow depth-integrated forcing. Two corrections reevaluate native TRiSK rotation at the estimated mean transport and repeat the 2-D solve. Four 3-D stages then use the fast mean transport for volume, tracers and advected energy reservoirs. A common velocity offset in the open layers preserves vertical shear. The fast mean surface pressure replaces the corresponding term in the native momentum tendency. The accepted layer thicknesses supply the next sea level, and the accepted layer velocities and openings supply the next transport. There is no separate restart field. Changes in openings, the slow forcing approximation and finite stage durations can produce a residual in the full nonlinear energy budget. Compare that residual, sea level, velocities and shelf behavior when increasing the outer step. Internal waves, tracer outflow and sea ice can still limit that step.

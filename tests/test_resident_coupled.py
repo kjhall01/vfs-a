@@ -10,13 +10,32 @@ from workflows.coupled import campaign
 from workflows.coupled.resident_run import resident_workers
 
 
-@pytest.mark.parametrize(("workers", "halo", "substeps"), [(2, 2, 0), (4, 5, 0), (8, 5, 0), (2, 2, 32)])
+@pytest.mark.parametrize(("workers", "halo", "substeps", "split"), [
+    (2, 2, 0, False), (4, 5, 0, False), (8, 5, 0, False), (2, 2, 32, False),
+    (2, 2, 8, True),
+])
 @torch.no_grad()
-def test_coastal_workers_continue_through_ale(config, source, workers, halo, substeps):
+def test_coastal_workers_continue_through_ale(config, source, workers, halo, substeps, split):
     cfg = replace(config, coupled_workers=workers, halo=halo, ice_stress_substeps=substeps, cells=128, threads=1, shelf_redi=True, partial_cell_layers=True,
                   matched_shelf_momentum=True, ice_ocean_drag="native_edge", ale_dt=120)
+    if split:
+        cfg = replace(cfg, cells=256, atmosphere_turbulence="tke", column_remap="smooth",
+                      atmosphere_vertical_momentum="upwind", atmosphere_vertical_entropy="local_upwind",
+                      atmosphere_dynamics_integrator="ssprk43", ocean_dynamic_convection=True,
+                      ocean_ct_limiter="donor_entropy", ocean_dynamics_integrator="split_explicit",
+                      barotropic_dt=5, gm_energy_scheme="quadratic_funded_donor_parcel")
     adapter, air, receiver, sea = campaign.build(cfg, source, None, island=True, smoke_no_radiation=True)
     mesh = adapter.model.mesh
+    if split:
+        # Move both fluids across the patch boundary from the first stage.
+        shear = mesh.edge_xyz[:, :1] * torch.arange(cfg.atmosphere_levels).to(air.atmosphere.u_e)
+        k = (2.0 + mesh.cell_xyz[:, :1]) * torch.ones_like(air.tke_energy)
+        air = replace(air, atmosphere=replace(air.atmosphere, u_e=shear), tke_energy=k)
+        ocean = sea.coupled.ocean
+        s = ocean.ocean
+        u = 0.04 * mesh.edge_xyz[:, :1] * receiver.H.model.ocean.domain.active_edge_layers
+        moving = s.with_tensors(u, s.h, s.temp_h, s.salt_h, s.tracer_h)
+        sea = replace(sea, coupled=replace(sea.coupled, ocean=replace(ocean, ocean=moving)))
     geometry = dict(land=receiver.land_surface.land.numpy(), height_m=campaign.island_height(mesh).numpy(),
                     depth_m=receiver.H.model.ocean.domain.depth[:, 0].numpy())
     payload = campaign.pack(adapter, air, receiver, sea, "test", {})

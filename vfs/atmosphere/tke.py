@@ -44,7 +44,7 @@ def _deposit(gradient, dp):
     )
 
 
-def _heat(state, p, th, gravity, heat):
+def _heat(state, p, th, gravity, heat, partition=None):
     """Local positive entropy sources for specified CP heating (J/m²).
 
     At each Gauss point, dH = T_log_mean dS for finite fixed-composition
@@ -66,7 +66,8 @@ def _heat(state, p, th, gravity, heat):
         tbar = t0 * torch.where(y == 0, 1.0, torch.expm1(y) / torch.where(y == 0, 1.0, y))
         residual = (s - state.entropy_content) / gravity * _deposit(tbar, dp) - heat
         tol = 3 * torch.finfo(s.dtype).eps * (s.abs() / gravity * _deposit(tbar, dp) + heat + 1.0)
-        if bool((residual.abs() <= tol).all()):
+        ok = residual.abs() <= tol
+        if (bool(ok.all()) if partition is None else partition.all_owned(ok)):
             return replace(state, entropy_content=s), residual
     raise FloatingPointError("atmospheric TKE heat solve failed")
 
@@ -132,7 +133,7 @@ class AtmosphericTKE:
         ):
             raise ValueError("positive finite TKE coefficients required")
 
-    def apply(self, model, state, tke, cloud, dt, *, diff_m=None, diff_t=None):
+    def apply(self, model, state, tke, cloud, dt, *, diff_m=None, diff_t=None, partition=None):
         """One split mixing interval. Optional AM2 diffusivities own active faces."""
         if not math.isfinite(dt) or dt <= 0:
             raise ValueError("positive finite TKE interval required")
@@ -144,6 +145,11 @@ class AtmosphericTKE:
             or (tke < 0).any()
         ):
             raise ValueError("TKE must be finite and nonnegative on CP interfaces")
+        if partition is not None:
+            # AM2 just changed the mass and the edge impulses. Start the
+            # shear solve with the same velocity and metric on both sides.
+            state = replace(state, u_e=partition.sync("edge", state.u_e.clone()),
+                            ps=partition.sync("cell", state.ps.clone()))
         p = state.column.interface_pressure(state.ps)
         if p.dtype != torch.float64:
             raise ValueError("experimental atmospheric TKE requires float64")
@@ -164,13 +170,13 @@ class AtmosphericTKE:
         report = {}
         for _ in range(self.substeps):
             state, tke, cloud, part = self._step(
-                model, state, tke, cloud, p, dt / self.substeps, diff_m, diff_t
+                model, state, tke, cloud, p, dt / self.substeps, diff_m, diff_t, partition
             )
             for name, value in part.items():
                 report[name] = report.get(name, 0.0) + value
         return state, tke, cloud, report
 
-    def _step(self, model, state, tke, cloud, p, dt, diff_m, diff_t):
+    def _step(self, model, state, tke, cloud, p, dt, diff_m, diff_t, partition):
         d = model.dynamics
         th, g = d.thermodynamics, d.kernel.gravity
         dp = p.diff()
@@ -205,7 +211,12 @@ class AtmosphericTKE:
         km = _mean(diffusivity)
         if diff_m is not None:
             km = torch.where(diff_m[:, 1:] > 0, 0.0, km)
-        state, production = _shear(state, dp, g, dt * km * _mean(dp / g) / _mean(dz).square())
+        shear_rate = dt * km * _mean(dp / g) / _mean(dz).square()
+        if partition is not None:
+            # Scalar mixing is column-local. Share its effect on momentum
+            # before interpolating to edges so the finite shear work agrees.
+            partition.sync("cell", shear_rate)
+        state, production = _shear(state, dp, g, shear_rate)
         available = tke + production
         kh = diffusivity
         if diff_t is not None:
@@ -264,7 +275,7 @@ class AtmosphericTKE:
             / (1 + 0.5 * dt * self.dissipation * _sqrt(available / mass) / length).square()
         )
         diss = available - final
-        state, error = _heat(state, p, th, g, diss + mixing_heat)
+        state, error = _heat(state, p, th, g, diss + mixing_heat, partition)
         residual = final - tke - production - _inflow(tflux) + work + diss
         if (
             not torch.isfinite(final).all()

@@ -111,6 +111,7 @@ class CampaignConfig:
     atmosphere_dt: int = 240
     ocean_dt: int = 1200
     ocean_dynamics_integrator: str = "ssprk3"
+    barotropic_dt: int | None = None
     mixing_dt: int | None = None  # None = every ocean dynamics step
     mesoscale_dt: int | None = None  # None = every ocean dynamics step
     ale_dt: int | None = None  # None = every physics exchange
@@ -163,6 +164,8 @@ class CampaignConfig:
     atmosphere_turbulence: str = "am2"
     halo: int = DEFAULT_HALO_RINGS
     ice_stress_substeps: int = 0
+    ocean_dynamic_convection: bool = False
+    ocean_convective_length_cap_m: float = 20.0
 
     def validate(self):
         validate_precision(self.device, self.dtype)
@@ -186,6 +189,7 @@ class CampaignConfig:
                 raise ValueError(f"{key} must be a positive integer")
         for key in (
             "gm_redi",
+            "ocean_dynamic_convection",
             "redi_positive_transport",
             "shelf_redi",
             "partial_cell_layers",
@@ -246,6 +250,9 @@ class CampaignConfig:
             raise ValueError("insufficient cells or levels")
         if type(self.lloyd_iterations) is not int or self.lloyd_iterations < 0:
             raise ValueError("lloyd_iterations must be a nonnegative integer")
+        cap = self.ocean_convective_length_cap_m
+        if type(cap) not in (int, float) or not math.isfinite(cap) or cap <= 0:
+            raise ValueError("ocean_convective_length_cap_m must be finite and positive")
         for key in (
             "atmosphere_top_pa",
             "ocean_depth_m",
@@ -282,15 +289,21 @@ class CampaignConfig:
             raise ValueError("atmosphere_vertical_entropy must be centered, upwind or local_upwind")
         if self.atmosphere_turbulence not in ("am2", "tke"):
             raise ValueError("atmosphere_turbulence must be am2 or tke")
-        if self.atmosphere_turbulence == "tke" and (
-                self.resident_atmosphere or self.resident_coupled or self.dtype != "float64"):
-            raise ValueError("atmospheric TKE requires full-mesh float64 execution")
+        if self.atmosphere_turbulence == "tke" and self.dtype != "float64":
+            raise ValueError("atmospheric TKE requires float64 execution")
         if self.column_remap not in ("minimum_norm", "smooth"):
             raise ValueError("column_remap must be minimum_norm or smooth")
         if self.atmosphere_dynamics_integrator not in ("ssprk3", "ssprk43"):
             raise ValueError("atmosphere_dynamics_integrator must be ssprk3 or ssprk43")
-        if self.ocean_dynamics_integrator not in ("ssprk3", "ssprk43"):
-            raise ValueError("ocean_dynamics_integrator must be ssprk3 or ssprk43")
+        if self.ocean_dynamics_integrator not in ("ssprk3", "ssprk43", "split_explicit"):
+            raise ValueError("unknown ocean_dynamics_integrator")
+        if self.ocean_dynamics_integrator == "split_explicit":
+            if type(self.barotropic_dt) is not int or self.barotropic_dt <= 0:
+                raise ValueError("split_explicit requires positive integer barotropic_dt")
+            if not self.matched_shelf_momentum:
+                raise ValueError("split_explicit requires matched shelf momentum")
+        elif self.barotropic_dt is not None:
+            raise ValueError("barotropic_dt requires split_explicit ocean dynamics")
         if self.gm_kinetic_fraction > 1 or self.backscatter_fraction > 1:
             raise ValueError("eddy kinetic and backscatter fractions must be <= 1")
         if (
@@ -657,6 +670,8 @@ def build(
         column,
         domain=domain,
         closure=RoquetMixing(config.mixing_length_m, substeps=config.mixing_substeps,
+                            dynamic_convection=config.ocean_dynamic_convection,
+                            convective_length_cap_m=config.ocean_convective_length_cap_m,
                             budget_rtol=mixing_budget_rtol(dtype)),
         backscatter=(
             EddyBackscatter(
@@ -766,7 +781,7 @@ def _advance_water(adapter, evolved, receiver, sea, dt, config, trace):
         inline_mixing = mix_dt == config.ocean_dt
         water, r = receiver.snow.step(
             water, step_dt, stage_callback=ocean_callback,
-            dynamics_integrator=config.ocean_dynamics_integrator,
+            dynamics_integrator=config.ocean_dynamics_integrator, barotropic_dt=config.barotropic_dt,
             apply_drag=not config.ice_stress_substeps, apply_mixing=inline_mixing, retry_carrier=True,
         )
         ocean_report["ocean_carrier_subdivisions"] += r.carrier_subdivisions
@@ -984,7 +999,7 @@ def diagnostics(adapter, air, receiver, sea, ledger, config=None):
                          runoff_gravity_heat_J_m2=ledger.get("runoff_gravity_heat_J_m2", 0.))
     entropy = {}
     if config is not None and config.ocean_ct_limiter == "ordinary_fct":
-        stage_dt = config.ocean_dt * (0.5 if config.ocean_dynamics_integrator == "ssprk43" else 1.0)
+        stage_dt = config.ocean_dt * (0.5 if config.ocean_dynamics_integrator in ("ssprk43", "split_explicit") else 1.0)
         entropy = receiver.H.model.dynamics.entropy_probe(s, stage_dt)
     wet_layers = wet[:, None] & (s.h > 0)
     peak_speed, peak_edge, peak_level = wet_ocean_peak(receiver.H.model, s)
@@ -1210,8 +1225,15 @@ def main(argv=None):
                         help="Use AM2 local mixing or the experimental prognostic native TKE closure")
     parser.add_argument("--column-remap", choices=("minimum_norm", "smooth"),
                         help="Interface temperature reconstruction at fixed PyAM21 layer energy")
+    parser.add_argument("--ocean-dynamics-integrator", choices=("ssprk3", "ssprk43", "split_explicit"))
+    parser.add_argument("--ocean-dt", type=int, help="3-D ocean timestep in seconds")
+    parser.add_argument("--barotropic-dt", type=int, help="maximum fast substep in seconds for split_explicit")
     parser.add_argument("--ocean-ct-limiter", choices=("ordinary_fct", "donor_entropy"),
                         help="Shelf ocean temperature flux limiter (overrides YAML)")
+    parser.add_argument("--ocean-dynamic-convection", action=argparse.BooleanOptionalAction, default=None,
+                        help="Use a dynamic convective length for ocean scalar mixing")
+    parser.add_argument("--ocean-convective-length-cap-m", type=float,
+                        help="Maximum convective length in metres when enabled (default 20)")
     parser.add_argument("--average-hours", type=float, help="surface time-mean interval in hours (default 6, 0 disables means)")
     parser.add_argument("--device", help="cpu, cuda, cuda:N, or mps (overrides YAML)")
     parser.add_argument("--dtype", choices=("float32", "float64"), help="Floating-point precision; MPS requires float32 (overrides YAML)")
@@ -1294,7 +1316,8 @@ def main(argv=None):
         parser.error("--energy-trace does not support --preflight")
     override_keys = ("device", "dtype", "threads", "compile", "resident_coupled", "coupled_workers", "halo", "ice_stress_substeps", "resident_atmosphere", "continuity_halo", "fixed_mesh_transport", "overlap_dynamics", "average_hours",
                      "atmosphere_vertical_momentum", "atmosphere_vertical_entropy", "column_remap", "atmosphere_turbulence",
-                     "ocean_ct_limiter")
+                     "ocean_ct_limiter", "ocean_dynamics_integrator", "ocean_dt", "barotropic_dt",
+                     "ocean_dynamic_convection", "ocean_convective_length_cap_m")
     overrides = {name: getattr(args, name) for name in override_keys if getattr(args, name) is not None}
     if not args.config:
         settings = (previous["configuration"] if args.restart else
@@ -1395,6 +1418,8 @@ def main(argv=None):
         adapter.logger = logger
         logger.info("Ice–ocean drag=%s, matched shelf momentum=%s",
                     config.ice_ocean_drag, config.matched_shelf_momentum)
+        logger.info("Ocean TKE mixing length=%g m, dynamic convection=%s, convective length cap=%g m",
+                    config.mixing_length_m, config.ocean_dynamic_convection, config.ocean_convective_length_cap_m)
         if config.shelf_redi:
             if config.partial_cell_layers:
                 ocean_state = sea.coupled.ocean.ocean
@@ -1428,6 +1453,8 @@ def main(argv=None):
             config.atmosphere_vertical_entropy, config.column_remap, config.atmosphere_turbulence,
             config.ocean_dynamics_integrator, config.ocean_dt,
         )
+        if config.ocean_dynamics_integrator == "split_explicit":
+            logger.info("External gravity wave maximum substep=%d s (mesh CFL bound also applied)", config.barotropic_dt)
         logger.info(
             "GM energy scheme=%s; Redi conservative positive-inventory transport=%s; initial eddy energy=%g J/kg",
             config.gm_energy_scheme,

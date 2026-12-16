@@ -6,6 +6,7 @@ from multiprocessing import Pipe
 import torch
 
 from vfs.atmosphere.bounded_transport import bounded_transfer
+from workflows.pyam21.dynamics import _advect_tke
 from workflows.pyam21.resident import _Collective
 
 
@@ -41,6 +42,18 @@ def test_collective_limiter_and_subcycled_donor():
         )
         assert info["substeps"] == report["substeps"]
         assert torch.equal(actual, expected)
+
+        # Only the south needs three TKE donor steps. Truncate the halo
+        # fluxes so the remote mass and energy must both come from owners.
+        m = torch.where(south[:, None], 1., 3.).expand(-1, 2).to(mass)
+        k = (1 + nodes).to(mass)
+        i, j = nodes.flatten(), nodes.roll(-1, 0).flatten()
+        f = torch.full_like(mass, 2)
+        expected_k = _advect_tke(k, (m, i, j, f), 1.)
+        f[~(owned[i // 2] | owned[j // 2])] = 0
+        actual_k = _advect_tke(k, (m, i, j, f), 1., collective)
+        torch.testing.assert_close(actual_k, expected_k, rtol=0, atol=0)
+        torch.testing.assert_close(actual_k.sum(), k.sum())
 
     try:
         with ThreadPoolExecutor(max_workers=2) as executor:

@@ -313,8 +313,11 @@ class SnowOceanIce:
             (1 - weight) * first.snow_mass + weight * second.snow_mass,
         )
 
-    def dynamics_step(self, state, dt, *, integrator="ssprk3", **options):
+    def dynamics_step(self, state, dt, *, integrator="ssprk3", barotropic_dt=None, **options):
         """Choose the explicit ocean–ice tableau without changing stage physics."""
+        if integrator == "split_explicit":
+            from .split_explicit import split_explicit_dynamics
+            return split_explicit_dynamics(self, state, dt, barotropic_dt, **options)
         if integrator == "ssprk43":
             from vfs.ice.explicit_rk import ssprk43_dynamics
             return ssprk43_dynamics(self, state, dt, **options)
@@ -373,6 +376,7 @@ class SnowOceanIce:
         freshwater=None,
         stage_callback=None,
         dynamics_integrator="ssprk3",
+        barotropic_dt=None,
         apply_mixing=True,
         apply_drag=True,
         retry_carrier=False,
@@ -424,6 +428,8 @@ class SnowOceanIce:
         from vfs.ocean.transport import CarrierOutflowError
 
         options = dict(wind_velocity=wind_velocity, drag=False, integrator=dynamics_integrator)
+        if barotropic_dt is not None:
+            options["barotropic_dt"] = barotropic_dt
         subdivisions = 0
         try:
             state, work = self.dynamics_step(state, dt, **options)

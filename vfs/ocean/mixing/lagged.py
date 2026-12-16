@@ -98,6 +98,10 @@ class LaggedClosure(PathWorkClosure):
     def _entropy_content(self,ocean,state,reference):
         return state.entropy_h
 
+    def _convective_diffusivity(self, ocean, physical, temperature, salinity, spacing):
+        """Optional scalar diffusivity on internal faces, in m²/s."""
+        return None
+
     def _apply(self,ocean,state,tke_h,dt,physical=None):
         if not math.isfinite(dt) or dt<=0:raise ValueError('positive finite dt required')
         if physical is None:physical=ocean.check_state(state)
@@ -140,6 +144,11 @@ class LaggedClosure(PathWorkClosure):
         values=torch.stack(values,-1)
         layer_spacing=.5*(h[:,:-1]+h[:,1:])
         edge_measure=ocean.column.rho0*(mesh.dc_edge*mesh.dv_edge)[:,None]
+        # Diagnose once per substep. Predictors and funding retries share the
+        # same starting stratification. Only accepted fluxes perform work.
+        convective = self._convective_diffusivity(ocean, physical, theta0, s0, layer_spacing)
+        if convective is not None:
+            convective = convective / nonzero_divisor(layer_spacing)
 
         def coefficients(k):
             # These solves depend on the TKE predictor. Scalar funding retries
@@ -175,7 +184,14 @@ class LaggedClosure(PathWorkClosure):
             conductance=area*gk*interface/self.sigma_k
             diss=dt*mass*self.c_epsilon*root/self.mixing_length
             diag=solve_mass+add(dt*conductance)+diss
-            return u,production,g,conductance,diss,diag,-dt*conductance
+            scalar_g = g / self.prandtl
+            if convective is not None:
+                # Apply Pr only to the turbulent contribution. Keep zero
+                # slopes at quiescent faces where both conductances vanish.
+                scalar_g = torch.where(
+                    convective > 0, positive_sqrt(scalar_g.square() + convective.square()), scalar_g
+                )
+            return u,production,scalar_g,conductance,diss,diag,-dt*conductance
 
         def finish_transport(u, transport, work):
             gh,solutions,fs,fh=transport
@@ -213,7 +229,7 @@ class LaggedClosure(PathWorkClosure):
             return mixed,after,work,flux,reconstruction
 
         def scalar_trial(u, g, scalar_scale):
-            gh=g/self.prandtl*scalar_scale if self.mix_scalars else torch.zeros_like(g)
+            gh=g*scalar_scale if self.mix_scalars else torch.zeros_like(g)
             solutions=diffuse_many(values,den_h,gh,dt)
             salt,enthalpy=solutions[...,0],solutions[...,1]
             fs=dt*gh*(salt[:,1:]-salt[:,:-1]);fh=dt*gh*(enthalpy[:,1:]-enthalpy[:,:-1])

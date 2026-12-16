@@ -12,6 +12,7 @@ from vfs.ocean.energy import ConstantDensityEnergy
 from vfs.ocean.jmd95 import ActiveTracerDynamics
 from vfs.ocean.jmd95_energy import JMD95Energy
 from vfs.ocean.stratified import StratifiedOcean,TKEState,OceanSurfaceHeating
+from vfs.ocean.stratified.tke import positive_sqrt
 from vfs.ocean.stratified.equations import EntropyEnergy
 from vfs.ocean.temperature.linear import LinearCaloric,LinearMixing,LinearRemapper
 from vfs.ocean.temperature.model import TemperatureOcean
@@ -151,9 +152,57 @@ class RoquetWorkspace:
         return end,(capacity+self.a*delta)*delta-heat,end
 
 
+def _convective_length(depth, unstable, cap):
+    """Parabolic length inside each connected unstable region.
+
+    depth contains the positive-down bottom depth of each layer relative
+    to the moving surface. Stable, neutral and dry faces separate regions.
+    """
+    face = depth[:, :-1]
+    # Scan down from the surface and up from the bed to find the nearest
+    # bounding faces. At a separating face both distances are exactly zero.
+    top = torch.where(unstable, 0., face).cummax(dim=1).values
+    bottom = torch.where(unstable, depth[:, -1:], face).flip(1).cummin(dim=1).values.flip(1)
+    up, down = face - top, bottom - face
+    return (0.4 * up * down / nonzero_divisor(up + down)).clamp_max(cap)
+
+
 @dataclass(frozen=True)
 class RoquetMixing(LinearMixing):
+    """TKE mixing with optional convection in the scalar flux proposal."""
+    dynamic_convection: bool = False
+    convective_length_cap_m: float = 20.0
+
+    def __post_init__(self):
+        super().__post_init__()
+        if type(self.dynamic_convection) is not bool:
+            raise ValueError("dynamic_convection must be a boolean")
+        cap = self.convective_length_cap_m
+        if type(cap) not in (int, float) or not math.isfinite(cap) or cap <= 0:
+            raise ValueError("convective_length_cap_m must be finite and positive")
+
     def _workspace(self,ocean,physical):return RoquetWorkspace(ocean,physical)
+
+    def _convective_diffusivity(self, ocean, physical, temperature, salinity, spacing):
+        if not self.dynamic_convection or not self.mix_scalars:
+            return None
+        h = physical.h
+        depth = h.cumsum(dim=1)
+        wet = (h[:, :-1] > 0) & (h[:, 1:] > 0)
+        if ocean.domain is not None:
+            wet = ocean.domain.apply_cell(wet)
+
+        # Compare parcels at the SAME geometric height (Roquet z is up
+        # from a fixed datum). A lighter lower parcel gives negative N².
+        base = ocean.energy.base
+        z = depth[:, -1:] - physical.column.total_depth_like(h) - depth[:, :-1]
+        density = base.config.anomaly
+        upper = density(temperature[:, :-1], salinity[:, :-1], z)
+        lower = density(temperature[:, 1:], salinity[:, 1:], z)
+        n2 = (base.gravity / base.rho0) * (lower - upper) / nonzero_divisor(spacing)
+        unstable = wet & (n2 < 0)
+        length = _convective_length(depth, unstable, self.convective_length_cap_m)
+        return self.c_mu * length.square() * positive_sqrt(-n2)
 
 
 def roquet_heat(ocean,state,specific,physical):

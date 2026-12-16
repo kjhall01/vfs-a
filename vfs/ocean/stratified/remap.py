@@ -27,7 +27,7 @@ class ThermalProjectionInfeasible(ValueError):
 
 def minimum_change_step(displacement, energy_gradient, entropy_gradient,
                         energy_residual, entropy_change, weights, entropy_tolerance,
-                        *, settled=None):
+                        *, settled=None, partition=None):
     """Solve the mass-weighted two-constraint linearized projection per column.
 
     Orthogonalize the entropy gradient against the energy gradient instead of
@@ -51,8 +51,12 @@ def minimum_change_step(displacement, energy_gradient, entropy_gradient,
         hold = settled & active & deficient
         step = torch.where(hold[:, None], 0., step)
         active = active & ~hold
-    if (active&deficient).any():
-        raise ThermalProjectionInfeasible('energy and entropy constraints lack independent thermal directions', active & deficient)
+    if partition is not None:
+        # Only the owner has the complete kinetic-energy stencil.
+        active = active & partition.owned
+    failed = active & deficient
+    if (failed.any() if partition is None else partition.any_cells(failed)):
+        raise ThermalProjectionInfeasible('energy and entropy constraints lack independent thermal directions', failed)
     denominator=torch.where(active,norm,torch.ones_like(norm))
     step=step+(orthogonal/w)*torch.where(active,-predicted/denominator,torch.zeros_like(norm))[:,None]
     return step,active
