@@ -20,8 +20,12 @@ for a serial comparison. All these options remain opt-in.
   share winds, pressure and mixing rates for shear work.
 * The dynamic ocean convective length uses each local vertical column and
   the existing ocean mixing exchanges. Restart files retain the native
-  prognostic reservoirs. The fast mode reconstructs its fields from them
-  and the layer state at each ocean step.
+  prognostic reservoirs. The fast mode reconstructs sea level and transport
+  from layer thickness and velocity at each ocean step.
+* The ALE thermal projection stops on a common iteration. Only the owners
+  decide convergence and feasibility because edges at the outside of a
+  patch have incomplete kinetic energy stencils. Workers exchange the
+  accepted temperature inventory before checking the stored state.
 
 ## Choose a local layout
 

@@ -148,7 +148,15 @@ class TemperatureRemapper:
         entropy_scale=(mass*entropy_content(energy,state).abs()).sum(-1).clamp_min(1)
         energy_tolerance=256*eps*energy_scale
         entropy_tolerance=512*eps*entropy_scale
-        if provisional is state:
+        partition = getattr(energy.owner, "partition", None)
+        # Keep all ranks in the same solve even if one patch has no moving
+        # interfaces. A further Newton pass can change already admissible
+        # columns by a few ulps and affect later energy-limiter decisions.
+        unchanged = provisional is state
+        if partition is not None:
+            unchanged = not partition.any_rank(not unchanged)
+            wet = wet & partition.owned
+        if unchanged:
             zero=state.h.sum(-1)*0
             return state,AdaptiveThermalReport(**report.__dict__,column_energy_residual=zero,
                 column_entropy_change=zero,temperature_increment=torch.zeros_like(state.h),
@@ -168,7 +176,9 @@ class TemperatureRemapper:
             ref=reference.evaluate(physical.salinity(),stored_theta)
             residual=sum(terms[k]-old[k] for k in old)
             entropy_change=(mass*(after.h*ref['entropy']-entropy_content(energy,state))).sum(-1)
-            if iteration>=2 and (residual.abs()<=energy_tolerance).all() and (entropy_change>=-entropy_tolerance).all():break
+            settled = (residual.abs() <= energy_tolerance) & (entropy_change >= -entropy_tolerance)
+            if iteration >= 2 and (settled.all() if partition is None else partition.all_owned(settled)):
+                break
             _,pt,_,_=base.parcel_potential(stored_theta[...,None],physical.salinity()[...,None],z)
             g=weights*(ref['h_theta']+(pt*qweight).sum(-1))
             s=weights*ref['entropy_theta']
@@ -179,11 +189,9 @@ class TemperatureRemapper:
             # unconstrained step. Final acceptance tolerances are unchanged.
             entropy_violated=entropy_violated|(entropy_change < -entropy_tolerance)
             activation_tolerance=torch.where(entropy_violated,torch.zeros_like(entropy_tolerance),entropy_tolerance)
-            settled = None
-            if state.column.layer_reference is not None:
-                settled = (residual.abs() <= energy_tolerance) & (entropy_change >= -entropy_tolerance)
             step,active=minimum_change_step(theta-theta0,g,s,residual/safe_mass,
-                entropy_change/safe_mass,weights,activation_tolerance/safe_mass,settled=settled)
+                entropy_change/safe_mass,weights,activation_tolerance/safe_mass,
+                settled=settled if state.column.layer_reference is not None else None, partition=partition)
             ever_active=ever_active|(active&wet)
             step=torch.where(wet[:,None],step,torch.zeros_like(step))
             # Fraction-to-boundary damping changes the attempted step, never
@@ -192,14 +200,23 @@ class TemperatureRemapper:
             room=torch.where(step>0,high-theta,theta-low)
             ratio=torch.where(step!=0,room/torch.where(step!=0,step.abs(),torch.ones_like(step)),torch.ones_like(step))
             fraction=torch.minimum(torch.ones_like(depth),.9*ratio.amin(-1))
-            if (fraction <= 0).any():
-                raise ThermalProjectionInfeasible('thermal projection has no interior-domain step', fraction <= 0)
+            failed = fraction <= 0
+            if (failed.any() if partition is None else partition.any_cells(failed)):
+                raise ThermalProjectionInfeasible('thermal projection has no interior-domain step', failed)
             theta=theta+fraction[:,None]*step
-        end=provisional.with_tensors(provisional.u_e,provisional.h,torch.where(wet[:,None],after.h*theta,state.temp_h),provisional.salt_h,provisional.tracer_h)
+        temp_h = torch.where(wet[:,None], after.h*theta, state.temp_h)
+        if partition is not None:
+            partition.sync("cell", temp_h)
+        end=provisional.with_tensors(provisional.u_e,provisional.h,temp_h,provisional.salt_h,provisional.tracer_h)
         final=validate(model,end,energy);final_terms,_=column_terms(energy,final)
         residual=sum(final_terms[k]-old[k] for k in old)
         entropy_change=(mass*(entropy_content(energy,end)-entropy_content(energy,state))).sum(-1)
         infeasible = (residual.abs() > energy_tolerance) | (entropy_change < -entropy_tolerance)
+        if partition is not None:
+            # Discard residuals computed at an artificial patch boundary.
+            residual = torch.where(partition.owned, residual, 0.)
+            entropy_change = torch.where(partition.owned, entropy_change, 0.)
+            infeasible = infeasible & partition.owned
         if state.column.layer_reference is not None and infeasible.any():
             raise ThermalProjectionInfeasible('partial-cell rezone failed the column energy or entropy check', infeasible)
         if (residual.abs()>energy_tolerance).any():

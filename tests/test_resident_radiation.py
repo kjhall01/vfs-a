@@ -36,11 +36,18 @@ def worker_with_analytic_optics(*args):
         worker(*args)
 
 
-def test_radiating_campaign_changes_worker_count_on_cached_restart(config, source, tmp_path, monkeypatch):
+@pytest.mark.parametrize("split", [False, True])
+def test_radiating_campaign_changes_worker_count_on_cached_restart(config, source, tmp_path, monkeypatch, split):
     # A coastal strip spans every octant, even with narrow eight-worker patches.
     monkeypatch.setattr(campaign, "island_height", lambda mesh: 100 * (0.35 - mesh.cell_xyz[:, 2].abs()).clamp_min(0))
     cfg = replace(config, cells=128, halo=4, shelf_redi=True, partial_cell_layers=True,
                   matched_shelf_momentum=True, ice_ocean_drag="native_edge", ale_dt=120)
+    if split:
+        cfg = replace(cfg, atmosphere_turbulence="tke", column_remap="smooth",
+                      atmosphere_vertical_momentum="upwind", atmosphere_vertical_entropy="local_upwind",
+                      atmosphere_dynamics_integrator="ssprk43", ocean_dynamic_convection=True,
+                      ocean_ct_limiter="donor_entropy", ocean_dynamics_integrator="split_explicit",
+                      barotropic_dt=5, gm_energy_scheme="quadratic_funded_donor_parcel")
     settings = tmp_path / "campaign.yaml"
     settings.write_text(yaml.safe_dump(asdict(cfg)))
     tables = tmp_path / "tables"
@@ -75,6 +82,9 @@ def test_radiating_campaign_changes_worker_count_on_cached_restart(config, sourc
     torch.testing.assert_close(cache, expected["air"]["radiation"], rtol=2e-12, atol=1e-12)
     for key in ("atmosphere", "surface", "memory", "cloud_fraction"):
         torch.testing.assert_close(actual["air"][key], expected["air"][key], rtol=2e-12, atol=1e-12)
+    if split:
+        torch.testing.assert_close(actual["air"]["tke_energy"], expected["air"]["tke_energy"],
+                                   rtol=2e-12, atol=1e-12)
     for key in ("ocean", "ice", "land", "snow_mass", "cold_content", "eddy_h", "tke_h"):
         torch.testing.assert_close(actual[key], expected[key], rtol=2e-12, atol=1e-12)
     assert actual["ledger"]["external"] == pytest.approx(expected["ledger"]["external"], rel=1e-12)

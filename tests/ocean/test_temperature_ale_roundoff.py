@@ -75,8 +75,40 @@ def test_unsolved_projection_still_rejects_with_column_diagnostics(monkeypatch):
     from vfs.ocean.temperature import ale
 
     model, initial, target = cold_columns()
-    def no_step(displacement, *args, settled=None):
+    def no_step(displacement, *args, settled=None, partition=None):
         return torch.zeros_like(displacement), torch.zeros(displacement.shape[0], dtype=torch.bool)
     monkeypatch.setattr(ale, 'minimum_change_step', no_step)
     with pytest.raises((FloatingPointError, ValueError), match=r'column=\d+, .*tolerance=.*iterations=24'):
         model.remap_with_report(initial, target)
+
+
+def test_ale_waits_for_remote_cold_columns():
+    model, initial, target = cold_columns()
+    expected, serial = model.remap_with_report(initial, target)
+
+    class Replay:
+        # Restrict the local decision to one column. Replay the other
+        # owners' convergence times and their final temperature inventories.
+        owned = torch.arange(16) == 0
+        iteration = 2
+        exchanged = False
+
+        def any_rank(self, flag):
+            return flag
+
+        def any_cells(self, mask):
+            return mask[self.owned].any()
+
+        def all_owned(self, ok):
+            self.iteration += 1
+            return self.iteration >= serial.iterations and ok[self.owned].all()
+
+        def sync(self, kind, values):
+            assert kind == "cell"
+            values[~self.owned] = expected.ocean.temp_h[~self.owned]
+            self.exchanged = True
+
+    part = model.ocean.partition = Replay()
+    actual, report = model.remap_with_report(initial, target)
+    assert part.exchanged and part.iteration == report.iterations == serial.iterations
+    assert torch.equal(actual.ocean.temp_h, expected.ocean.temp_h)
